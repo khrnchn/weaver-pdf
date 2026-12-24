@@ -26,7 +26,7 @@ enum Tool {
         case .note: return "Click to add a note"
         case .pen: return "Draw on the page"
         case .box: return "Drag a rectangle"
-        case .sign: return "Click to place signature"
+        case .sign: return "Click to sign · Esc to cancel"
         }
     }
 }
@@ -76,6 +76,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     private var drag: Drag?
     private var pointer = NSPoint.zero
     private var draggedRect: CGRect?
+    private var hoverPoint: NSPoint?
+    private var hoverArea: NSTrackingArea?
     var picked: Pick? {
         didSet {
             overlay.needsDisplay = true
@@ -91,6 +93,44 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         addSubview(overlay)
         NotificationCenter.default.addObserver(self, selector: #selector(moved),
                                                name: NSView.boundsDidChangeNotification, object: nil)
+    }
+
+    func trackSignature(_ enabled: Bool) {
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        hoverArea = nil
+        hoverPoint = nil
+        if enabled, let window {
+            let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow,
+                                      .mouseEnteredAndExited, .mouseMoved], owner: self)
+            addTrackingArea(area)
+            hoverArea = area
+            hoverPoint = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        }
+        overlay.needsDisplay = true
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard let hoverArea, event.trackingArea === hoverArea else { super.mouseEntered(with: event); return }
+        mouseMoved(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard hoverArea != nil else { super.mouseMoved(with: event); return }
+        hoverPoint = convert(event.locationInWindow, from: nil)
+        overlay.needsDisplay = true
+        (signaturePreview == nil ? NSCursor.arrow : NSCursor.crosshair).set()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard let hoverArea, event.trackingArea === hoverArea else { super.mouseExited(with: event); return }
+        hoverPoint = nil
+        overlay.needsDisplay = true
+    }
+
+    var signaturePreview: (PDFPage, Markup)? {
+        guard reader?.tool == .sign, let point = hoverPoint, bounds.contains(point),
+              let page = page(for: point, nearest: false), let mark = signatureMark(at: point, on: page) else { return nil }
+        return (page, mark)
     }
 
     @objc func moved(_ note: Notification) {
@@ -199,7 +239,10 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         case .pen: drag = .ink(page, [convert(point, to: page)])
         case .edit: retype(at: point, on: page)
         case .note: addNote(at: point, on: page)
-        case .sign: addSignature(at: point, on: page)
+        case .sign:
+            if let mark = signatureMark(at: point, on: page) {
+                reader.insert(mark, row: document!.index(for: page))
+            }
         }
     }
 
@@ -411,9 +454,11 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         begin(Session(mark: mark, row: document!.index(for: page)))
     }
 
-    private func addSignature(at point: NSPoint, on page: PDFPage) {
-        guard let reader else { return }
-        let size = CGSize(width: 162, height: 54)
+    private func signatureMark(at point: NSPoint, on page: PDFPage) -> Markup? {
+        guard let reader, !reader.signature.isEmpty else { return nil }
+        let box = convert(page.bounds(for: .cropBox), from: page)
+        let width = min(162, box.width / scaleFactor, box.height * 3 / scaleFactor)
+        let size = CGSize(width: width, height: width / 3)
         let frame = CGRect(x: point.x - size.width * scaleFactor / 2, y: point.y - size.height * scaleFactor / 2,
                            width: size.width * scaleFactor, height: size.height * scaleFactor)
         var mark = reader.newMark(.signature, rect: reader.clamped(convert(frame, to: page), to: page))
@@ -428,7 +473,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
                 }
             }
         }
-        reader.insert(mark, row: document!.index(for: page))
+        return mark
     }
 
     func editPicked() {
@@ -581,6 +626,22 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     // MARK: Drawing
 
     func drawOverlay() {
+        if let (page, mark) = signaturePreview {
+            mark.color.withAlphaComponent(0.85).setStroke()
+            for stroke in mark.strokes where stroke.count > 1 {
+                let path = NSBezierPath()
+                path.lineWidth = mark.size * scaleFactor
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                for (index, point) in stroke.enumerated() {
+                    let p = CGPoint(x: mark.rect.minX + point.x * mark.rect.width,
+                                    y: mark.rect.minY + point.y * mark.rect.height)
+                    let location = convert(p, from: page)
+                    if index == 0 { path.move(to: location) } else { path.line(to: location) }
+                }
+                path.stroke()
+            }
+        }
         NSColor.ink.setStroke()
         if let field, popover == nil {
             NSBezierPath(rect: field.frame.insetBy(dx: -1.5, dy: -1.5)).stroke()

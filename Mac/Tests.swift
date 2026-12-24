@@ -165,7 +165,24 @@ extension Reader {
                       CGPoint(x: 0.7, y: 0.6), CGPoint(x: 0.9, y: 0.4)]
         signature = [stroke]
         use(.sign)
-        press(CGPoint(x: 180, y: 420))
+        let spot = CGPoint(x: 180, y: 420)
+        let location = view.convert(view.convert(spot, from: view.document!.page(at: 0)!), to: nil)
+        let hover = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [],
+                                       timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                       eventNumber: 0, clickCount: 0, pressure: 0)!
+        view.mouseMoved(with: hover)
+        let preview = view.signaturePreview!.1
+        check(preview.strokes == [stroke] && plan.marks[0]?.count == 2, "hover must not commit ink")
+        capture("signature-hover")
+        press(spot)
+        check(view.signaturePreview == nil && plan.marks[0]?.last?.rect == preview.rect &&
+              plan.marks[0]?.last?.strokes == preview.strokes, "placed ink differs from preview")
+        signature = [stroke]
+        use(.sign)
+        view.mouseMoved(with: hover)
+        view.keyDown(with: key("", code: 53, modifiers: []))
+        check(view.signaturePreview == nil && signature.isEmpty, "Escape must clear the signature preview")
+        print("PASS: signature hover, matching placement and Escape")
         undo()
         precondition(view.document!.page(at: 0)!.annotations.filter { $0.type != "Popup" }.count == 2)
         redo()

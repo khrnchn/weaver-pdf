@@ -34,7 +34,12 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static let maxScale: CGFloat = 8
     static let steps: [CGFloat] = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 8]
     var fitMode = FitMode.width
-    var tool = Tool.select
+    var tool = Tool.select {
+        didSet {
+            if tool == .sign || oldValue == .sign { view.trackSignature(tool == .sign) }
+            if oldValue == .sign && tool != .sign { signature.removeAll(); NSCursor.arrow.set() }
+        }
+    }
     var colors = [Markup.Kind: NSColor]()
     var sizes = [Markup.Kind: CGFloat]()
     var textFont = "Helvetica"
