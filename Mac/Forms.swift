@@ -81,6 +81,12 @@ extension PDFDocument {
         let drawsText = (0..<pageCount).contains { page(at: $0)!.annotations.contains { $0.type == "FreeText" } }
         guard drawsText || widgets.contains(where: { !$0.isEmpty }), var file = try? PageFile(data) else { return data }
         file.joinFieldsToPages()
+        // PDFKit writes a text box's font and color as an escaped name. The format asks for a string.
+        for (number, object) in file.objects {
+            guard var node = object.head.dict, let look = node["DA"]?.name else { continue }
+            node["DA"] = .string(Array(("/" + look.replacingOccurrences(of: "#20", with: " ")).utf8))
+            file.objects[number]!.head = .dict(node)
+        }
         for (row, number) in file.pages().enumerated() where widgets.indices.contains(row) {
             var untouched: PageFile?
             for button in widgets[row] where button.widgetFieldType == .button {

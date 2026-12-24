@@ -105,6 +105,9 @@ extension Reader {
         let raw = String(decoding: try! PDFOutput(view.document!).data, as: UTF8.self)
         let streams = raw.components(separatedBy: "\nstream\n").dropLast().map { $0.components(separatedBy: " obj\n").last! }
         check(streams.count > 3 && streams.allSatisfy { $0.contains("/Length ") }, "an exported text box has a font without a length")
+        let boxes = try! PageFile(PDFOutput(view.document!).data).objects.values.compactMap(\.head.dict).filter { $0["Subtype"]?.name == "FreeText" }
+        let looks = boxes.map { String(decoding: $0["DA"]?.string ?? [], as: UTF8.self) }
+        check(!looks.isEmpty && looks.allSatisfy { $0.hasPrefix("/Helvetica 1") && $0.hasSuffix(" rg") }, "text boxes name their fonts as \(looks)")
         while !history.isEmpty { undo() }
         print("PASS: flat forms snap text to lines, fit character boxes, center ticks and place dates")
     }
