@@ -72,6 +72,8 @@ If Weaver closes before you export, it offers your changes back the next time it
 
 Choose **Read Scans** on the Pages tab to make scanned pages searchable. Apple Vision reads them on this Mac and Weaver adds the words as invisible text over the picture. Sideways pages work, pages that already have text are left alone, and one undo removes it all. It reads Western European letters only and makes mistakes, so check names and numbers against the page. macOS may add its own text to scans you have viewed.
 
+Exported marks do not carry your account name. Names on annotations already in a file stay.
+
 Choose **Signature**, draw in the box and optionally check **Save to this Mac’s Keychain** before clicking **Place Signature**. Move the pointer to preview your ink, click to place it or press Escape to cancel. Saving is separate from placement. Next time, the saved drawing appears automatically. Use **Clear** to draw again, check **Replace saved signature** to update it, or choose **Forget Saved Signature** to remove it. This keeps one reusable drawing. Ink signatures have no cryptographic signing function.
 
 Choose **Compress** for a smaller copy. Pick Balanced, or a limit such as Under 5 MB, or type your own such as 3 MB or 500 KB. With a limit, Weaver keeps the best of four image qualities that fits, and tells you the smallest readable size if none does. The save panel shows the sizes and a close view of the page before and after, so you can check small print first. You can cancel while it works. Weaver declines a compressed copy that would be larger or unchanged. Extraction, splitting and compression leave the working document's unsaved state intact.

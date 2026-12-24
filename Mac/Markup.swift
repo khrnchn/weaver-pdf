@@ -46,6 +46,8 @@ struct Markup: Equatable {
                                                    .note: .text, .text: .freeText, .pen: .ink, .signature: .ink, .check: .ink, .box: .square]
         let result = MarkAnnotation(bounds: rect, forType: types[kind]!, withProperties: nil)
         result.mark = self
+        // PDFKit signs new annotations with the full name on the account.
+        result.userName = nil
         result.color = color
         switch kind {
         case .highlight, .underline, .strikeout:

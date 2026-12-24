@@ -1,5 +1,42 @@
 import PDFKit
 
+// Notes and drawings must not carry the name on this Mac's account. Names already in a file belong to it.
+func authorTests() throws {
+    let source = PDFDocument(data: plainPDF(invoice))!
+    let theirs = PDFAnnotation(bounds: CGRect(x: 300, y: 300, width: 20, height: 20), forType: .text, withProperties: nil)
+    theirs.contents = "Please check"
+    theirs.userName = "Reviewer Lim"
+    source.page(at: 0)!.addAnnotation(theirs)
+    let opened = PDFDocument(data: source.dataRepresentation()!)!
+    let area = CGRect(x: 72, y: 400, width: 120, height: 24)
+    for kind in [Markup.Kind.highlight, .underline, .strikeout, .note, .text, .pen, .box, .signature, .check] {
+        var plan = Plan(count: 1)
+        plan.marks[0] = [Markup(kind: kind, rect: area, color: .black, size: 2, text: "Hi", lines: [area], strokes: [[.zero, CGPoint(x: 1, y: 1)]])]
+        let data = try PDFOutput(plan.render(opened)!, originals: plan.originals(in: opened)).data
+        let file = try PageFile(data)
+        let mine = [NSFullUserName(), NSUserName()].filter { !$0.isEmpty }
+        // Apple keeps a second copy as base64 of a property list, so look inside those too.
+        func names(_ node: PDFNode) -> [String] {
+            switch node {
+            case let .string(bytes):
+                let unpacked = Data(base64Encoded: Data(bytes)).map { [UInt8]($0) } ?? []
+                return [bytes, unpacked].flatMap { bytes in
+                    mine.filter { name in [String.Encoding.utf8, .utf16BigEndian, .utf16LittleEndian].contains { Data(bytes).range(of: name.data(using: $0)!) != nil } }
+                }
+            case let .array(list): return list.flatMap(names)
+            case let .dict(entries): return entries.values.flatMap(names)
+            default: return []
+            }
+        }
+        let found = file.objects.values.flatMap { names($0.head) }
+        precondition(found.isEmpty, "\(kind.rawValue): the account name is in the file \(found.count) times")
+        let saved = PDFDocument(data: data)!.page(at: 0)!.annotations
+        precondition(saved.contains { $0.userName == "Reviewer Lim" }, "\(kind.rawValue): another person's name was removed")
+        precondition(saved.filter { $0.type != "Popup" }.count == 2, "\(kind.rawValue): found \(saved.count) annotations")
+    }
+    print("PASS: exported marks leave out the account name and keep other people's")
+}
+
 func bookmarkTests() throws {
     // Pages are told apart by width: 301, 302 and so on.
     func book(_ widths: [Int], _ title: String) -> PDFDocument {
