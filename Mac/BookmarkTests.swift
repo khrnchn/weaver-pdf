@@ -1,0 +1,88 @@
+import PDFKit
+
+func bookmarkTests() throws {
+    // Pages are told apart by width: 301, 302 and so on.
+    func book(_ widths: [Int], _ title: String) -> PDFDocument {
+        let made = PDFDocument()
+        for width in widths {
+            let page = PDFPage()
+            page.setBounds(CGRect(x: 0, y: 0, width: width, height: 600), for: .mediaBox)
+            made.insert(page, at: made.pageCount)
+        }
+        func entry(_ label: String, _ row: Int, _ parent: PDFOutline) -> PDFOutline {
+            let item = PDFOutline()
+            item.label = label
+            item.destination = PDFDestination(page: made.page(at: row)!, at: CGPoint(x: 10, y: 500))
+            parent.insertChild(item, at: parent.numberOfChildren)
+            return item
+        }
+        let root = PDFOutline()
+        let part = entry("\(title) one", 0, root)
+        _ = entry("\(title) one, inside", 1, part)
+        part.isOpen = true
+        _ = entry("\(title) last", widths.count - 1, root)
+        made.outlineRoot = root
+        made.documentAttributes = [PDFDocumentAttribute.titleAttribute: title, PDFDocumentAttribute.authorAttribute: "Siti"]
+        let link = PDFAnnotation(bounds: CGRect(x: 20, y: 20, width: 50, height: 20), forType: .link, withProperties: nil)
+        link.destination = PDFDestination(page: made.page(at: 1)!, at: CGPoint(x: 0, y: 300))
+        made.page(at: 0)!.addAnnotation(link)
+        return PDFDocument(data: made.dataRepresentation()!)!
+    }
+    // Every bookmark as "label>page width", nested ones in brackets.
+    func listed(_ item: PDFOutline?) -> String {
+        guard let item else { return "none" }
+        return (0..<item.numberOfChildren).map { i in
+            let child = item.child(at: i)!
+            let width = child.destination?.page.map { String(Int($0.bounds(for: .mediaBox).width)) } ?? "nowhere"
+            return "\(child.label ?? "")>\(width)" + (child.numberOfChildren > 0 ? "[\(listed(child))]" : "")
+        }.joined(separator: " ")
+    }
+    func expect(_ plan: Plan, _ source: PDFDocument, _ wanted: String, link: Int?, _ step: String) throws {
+        let saved = PDFDocument(data: try PDFOutput(plan.render(source)!, originals: plan.originals(in: source)).data)!
+        let found = listed(saved.outlineRoot)
+        precondition(found == wanted, "\(step): bookmarks are \(found)")
+        let title = saved.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String
+        let author = saved.documentAttributes?[PDFDocumentAttribute.authorAttribute] as? String
+        precondition(title == "Book" && author == "Siti", "\(step): title is \(title ?? "gone"), author \(author ?? "gone")")
+        let links = (0..<saved.pageCount).flatMap { saved.page(at: $0)!.annotations }.filter { $0.type == "Link" }
+        let target = links.first?.destination?.page.map { Int($0.bounds(for: .mediaBox).width) }
+        precondition(target == link, "\(step): the link goes to \(target.map(String.init) ?? "nowhere")")
+    }
+
+    let source = book([301, 302, 303, 304], "Book")
+    let whole = "Book one>301[Book one, inside>302] Book last>304"
+    var plan = Plan(count: 4)
+    precondition(plan.apply(.later, at: 0) && plan.apply(.rotate, at: 3))
+    try expect(plan, source, whole, link: 302, "reordered")
+
+    var marked = plan
+    marked.marks[0] = [Markup(kind: .text, rect: CGRect(x: 50, y: 50, width: 80, height: 20), color: .black, text: "Hi")]
+    try expect(marked, source, whole, link: 302, "with a text box")
+
+    // A bookmark whose page is gone stays only to hold the ones under it.
+    var fewer = Plan(count: 4)
+    precondition(fewer.apply(.remove, at: 0))
+    try expect(fewer, source, "Book one>nowhere[Book one, inside>302] Book last>304", link: nil, "first page removed")
+
+    var joined = Plan(count: 4)
+    precondition(joined.append(book([401, 402], "More")))
+    try expect(joined, source, whole + " More one>401[More one, inside>402] More last>402", link: 302, "with a file added")
+
+    try expect(Plan(count: 4).extracting(IndexSet(integer: 3))!, source, "Book last>304", link: nil, "one page extracted")
+    try expect(Plan(count: 4).extracting(IndexSet(integer: 0))!, source, "Book one>301", link: nil, "link target left out")
+
+    // A page with edited text is a separate one-page file.
+    var edited = Plan(count: 4)
+    let alone = PDFDocument()
+    _ = source.page(at: 0)!.annotations.count
+    alone.insert(source.page(at: 0)!.copy() as! PDFPage, at: 0)
+    edited.contents[0] = PDFDocument(data: alone.dataRepresentation()!)!
+    try expect(edited, source, whole, link: 302, "with edited text")
+    if ProcessInfo.processInfo.environment["WEAVER_CAPTURE"] != nil {
+        try PDFOutput(plan.render(source)!).data.write(to: URL(fileURLWithPath: ".build/Weaver-Bookmark-Check.pdf"))
+    }
+    precondition(listed(source.outlineRoot) == whole, "the source lost its bookmarks")
+    let own = source.page(at: 0)!.annotations.first { $0.type == "Link" }?.destination?.page
+    precondition(own === source.page(at: 1)!, "the source link was moved")
+    print("PASS: bookmarks, links and document details survive reorder, rotate, remove, append and extract")
+}

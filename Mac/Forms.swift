@@ -177,6 +177,14 @@ extension Reader {
         guard let text = note.object as? NSView, text !== view.field, let pages = view.documentView, text.isDescendant(of: pages),
               let page = view.page(for: view.convert(NSPoint(x: text.bounds.midX, y: text.bounds.midY), from: text), nearest: true),
               let row = view.document?.index(for: page) else { return }
+        // PDFKit stores only what fits the field's limit but keeps showing the rest.
+        let middle = view.convert(view.convert(NSPoint(x: text.bounds.midX, y: text.bounds.midY), from: text), to: page)
+        if let typing = text as? NSTextView, !typing.hasMarkedText(),
+           let limit = page.annotations.first(where: { $0.widgetFieldType == .text && $0.bounds.contains(middle) })?.maximumLength,
+           limit > 0, typing.string.count > limit {
+            typing.string = String(typing.string.prefix(limit))
+            NSSound.beep()
+        }
         captureForms(row: row)
         view.overlay.needsDisplay = true
     }

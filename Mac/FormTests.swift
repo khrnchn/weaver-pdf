@@ -70,6 +70,9 @@ extension Reader {
         capture("form-typing")
         tab()
         typed("9012319")
+        settle(0.03)
+        let shown = (window.firstResponder as? NSTextView)?.string
+        check(shown == "901231", "a six letter field shows \(shown ?? "nothing")")
         tab()
         check(view.focusedField?.fieldName == "Agree", "Tab skipped the checkbox for \(view.focusedField?.fieldName ?? "nothing")")
         capture("form-checkbox-focus")

@@ -482,8 +482,6 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         }
         let field = stops[next], page = document.page(at: row)!
         window?.makeFirstResponder(self)
-        // PDFKit can keep showing letters it dropped for being over the field's limit.
-        if let old = current?.page { annotationsChanged(on: old) }
         picked = nil
         if !bounds.insetBy(dx: 0, dy: 20).contains(convert(field.bounds, from: page)) {
             go(to: field.bounds.insetBy(dx: 0, dy: -60), on: page)

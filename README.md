@@ -94,7 +94,7 @@ weaver=.build/Weaver.app/Contents/MacOS/Weaver
 
 ## Limits and verification
 
-Work on copies of simple documents. Rebuilding pages can lose document metadata, outlines, advanced form behavior and digital signatures. Locked files are unsupported. Search requires selectable text. Rendering, image conversion and compression can block the UI on large inputs.
+Work on copies of simple documents. Bookmarks, links between pages, and the title and author survive page edits. A bookmark is dropped when its page is removed. Rebuilding pages can still lose attachments, custom metadata, advanced form behavior and digital signatures. Locked files are unsupported. Search requires selectable text. Rendering, image conversion and compression can block the UI on large inputs.
 
 `make test` checks Blood, generated PDF round trips, source preservation, export safety, utilities, automation, AppKit layout, key events and markup. Use `WEAVER_CAPTURE=1 make test` to write local light and dark captures and a generated markup sample under `.build`.
 

@@ -96,13 +96,22 @@ struct Plan {
 
     func render(_ source: PDFDocument) -> PDFDocument? {
         let output = PDFDocument()
+        var links = [(copy: PDFAnnotation, target: PDFDestination)]()
         for (row, entry) in pages.enumerated() {
             // Load the original's annotations before copying. Until then a copy shares their storage,
             // and marks added to the copy would leak into the original.
             guard let original = sourcePage(row, in: source) else { return nil }
             _ = original.annotations.count
+            // Links resolve lazily and share that too. Read them from the file itself, since a page
+            // with edited text stands alone and cannot see the others.
+            var untouched = self
+            untouched.contents = [:]
+            let targets = untouched.sourcePage(row, in: source)?.annotations.filter { $0.type == "Link" }.map(\.destination) ?? []
             guard let page = original.copy() as? PDFPage else { return nil }
             output.insert(page, at: output.pageCount)
+            for (copy, target) in zip(page.annotations.filter { $0.type == "Link" }, targets) {
+                if let target { links.append((copy, target)) }
+            }
             if entry % 4 != 0 { page.rotation = (page.rotation + Int(entry % 4) * 90) % 360 }
             // PDFKit may move Popup annotations next to their parent while copying.
             // Only count selectable originals in both the source and the copy.
@@ -115,7 +124,46 @@ struct Plan {
             if let fields = forms[entry / 4], !page.restoreFields(fields) { return nil }
             for mark in marks[entry / 4] ?? [] { page.addAnnotation(mark.annotation()) }
         }
+        output.documentAttributes = source.documentAttributes
+        restoreTargets(in: output, from: source, links: links)
         return output
+    }
+
+    // Copied pages bring no bookmarks, and their links still point into the file they came from.
+    private func restoreTargets(in output: PDFDocument, from source: PDFDocument, links: [(copy: PDFAnnotation, target: PDFDestination)]) {
+        var rows = [Int: Int]()
+        for (row, entry) in pages.enumerated() { rows[Int(entry / 4)] = row }
+        let root = PDFOutline()
+        var offset = 0
+        for file in [source] + additions {
+            func moved(_ old: PDFDestination?) -> PDFDestination? {
+                guard let old, let page = old.page else { return nil }
+                let i = file.index(for: page)
+                guard i < file.pageCount, let row = rows[offset + i] else { return nil }
+                let new = PDFDestination(page: output.page(at: row)!, at: old.point)
+                new.zoom = old.zoom
+                return new
+            }
+            // Drop a bookmark when its page is gone, unless ones under it still lead somewhere.
+            func copy(_ item: PDFOutline, into parent: PDFOutline) {
+                let new = PDFOutline()
+                new.label = item.label
+                for i in 0..<item.numberOfChildren { if let child = item.child(at: i) { copy(child, into: new) } }
+                if let web = item.action as? PDFActionURL { new.action = web }
+                else if let target = moved(item.destination) { new.destination = target }
+                else if new.numberOfChildren == 0 { return }
+                new.isOpen = item.isOpen
+                parent.insertChild(new, at: parent.numberOfChildren)
+            }
+            if let top = file.outlineRoot {
+                for i in 0..<top.numberOfChildren { if let child = top.child(at: i) { copy(child, into: root) } }
+            }
+            for link in links where link.target.page?.document === file {
+                if let target = moved(link.target) { link.copy.action = PDFActionGoTo(destination: target) }
+            }
+            offset += file.pageCount
+        }
+        if root.numberOfChildren > 0 { output.outlineRoot = root }
     }
 }
 
