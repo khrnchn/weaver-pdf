@@ -71,6 +71,7 @@ fn rewrite(mut file: core.pdf.File, fields: [Field], text: [u8], singles: [u8], 
     let names: Vec<Option<Vec<u8>>> = []
     let states: Vec<Vec<u8>> = []
     let entries: Vec<Option<u64>> = []
+    let parents: Vec<Option<u64>> = []      // The object holding the value of a button that leaves it to its parent.
     let buttons: Vec<Button> = []
     let at: u64 = 0
     for i in 0..fields.len() {
@@ -84,6 +85,12 @@ fn rewrite(mut file: core.pdf.File, fields: [Field], text: [u8], singles: [u8], 
         }
         let entry = button_at(buttons, field)
         entries.push(entry)
+        let parent = Option<u64>.None
+        if entry is .Some(number) {
+            let node = file.head(number)
+            if file.get(node, "T") is .None && file.get(node, "Parent") is .Ref(shared) && file.head(shared) is .Dict(_) { parent = .Some(shared) }
+        }
+        parents.push(parent)
         if !gathered && entry is .Some(number) && lone_drawing(file, file.head(number)) is .Some(_) { sizes[field.page] = 1 }
     }
     if !gathered {
@@ -148,17 +155,19 @@ fn rewrite(mut file: core.pdf.File, fields: [Field], text: [u8], singles: [u8], 
         }
         node = file.set(node, "AS", state)
         node = file.set(node, "V", .None)
-        // A group keeps its value on the shared parent. Otherwise each button repeats the group's value.
-        let chosen = group
-        while chosen < fields.len() && fields[chosen].page == field.page && !(fields[chosen].filled && same(names[chosen], names[i])) { chosen += 1 }
-        if chosen == fields.len() || fields[chosen].page != field.page { chosen = i }
-        let value = core.pdf.Node.Name(file.text(states[chosen]))
-        let shared = false
-        if file.get(node, "T") is .None && file.get(node, "Parent") is .Ref(parent) && file.head(parent) is .Dict(_) {
-            file.put(parent, file.set(file.head(parent), "V", value))
-            shared = true
+        // A group keeps its value on the shared parent, and can have buttons on several pages. Otherwise each button
+        // repeats the value of the buttons with its name on the page.
+        let value = Option<core.pdf.Node>.None
+        for k in 0..fields.len() {
+            if !fields[k].filled { continue }
+            let related = parents[k] is .Some(a) && parents[i] is .Some(b) && a == b
+            if related || fields[k].page == field.page && same(names[k], names[i]) {
+                value = .Some(.Name(file.text(states[k])))
+                break
+            }
         }
-        if !shared { node = file.set(node, "V", value) }
+        let shown = value ?? .Name(file.text(std.bytes.of_str("Off")))
+        if parents[i] is .Some(parent) { file.put(parent, file.set(file.head(parent), "V", shown)) } else { node = file.set(node, "V", shown) }
         file.put(number, node)
     }
     true
@@ -382,6 +391,26 @@ test "a state with an accent names its own drawing" {
     let looks = drawings(file, file.head(4))
     assert file.is_name(file.get(file.head(4), "AS"), "caf\u{e9}")
     assert file.pairs(looks).len() == 2 && file.get(looks, "caf\u{e9}") is .Ref(5)
+}
+
+test "a group with buttons on two pages keeps its value" {
+    let objects: Vec<str> = ["<</Pages 2 0 R>>", "<</Kids[3 0 R 4 0 R]>>", "<</Type/Page/Annots[6 0 R]>>", "<</Type/Page/Annots[7 0 R 8 0 R]>>",
+        "<</FT/Btn/T(Size)>>", "<</Parent 5 0 R/Rect[0 0 9 9]>>", "<</Parent 5 0 R/Rect[0 0 9 9]>>", "<</Parent 9 0 R/Rect[20 0 29 9]>>", "<</FT/Btn/T(Size)>>"]
+    let on = Field { page: 0, x: 0.0, y: 0.0, name: 4, state: 5, filled: true, required: false }
+    let off = Field { page: 1, filled: false, ..on }
+    for first in [true, false] {
+        let file = core.pdf.parse(core.pdf.sample(objects, "<</Root 1 0 R>>"))?
+        let sizes: Vec<u64> = [0, 0]
+        assert rewrite(mut file, [Field { filled: first, ..on }, Field { filled: !first, ..off }], "SizeSmallSizeSmall", "", mut sizes, false)?
+        assert file.is_name(file.get(file.head(5), "V"), "Small")
+        assert file.is_name(file.get(file.head(6), "AS"), if first { "Small" } else { "Off" })
+        assert file.is_name(file.get(file.head(7), "AS"), if first { "Off" } else { "Small" })
+    }
+    // The same name in another file added to this one is another field.
+    let file = core.pdf.parse(core.pdf.sample(objects, "<</Root 1 0 R>>"))?
+    let sizes: Vec<u64> = [0, 0]
+    assert rewrite(mut file, [on, Field { x: 20.0, ..off }], "SizeSmallSizeSmall", "", mut sizes, false)?
+    assert file.is_name(file.get(file.head(5), "V"), "Small") && file.is_name(file.get(file.head(9), "V"), "Off")
 }
 
 test "a page that is not available leaves one drawing" {
