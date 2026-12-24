@@ -88,8 +88,11 @@ pub fn spot(level: [Edge], upright: [Edge], x: f64, y: f64, mut cells: [Cell]) -
             let width = walls[after] - walls[i]
             let first = i
             let last = i
-            while first > 0 && same_width(walls, first - 1, width) { first = first - 1 }
-            while last + 2 < walls.len() && same_width(walls, last + 1, width) { last = last + 1 }
+            // The space beside the last box can be as wide as a box, but has no floor and roof of its own.
+            while first > 0 && same_width(walls, first - 1, width) && covers(level, floor, walls[first - 1], walls[first])
+                && covers(level, roof, walls[first - 1], walls[first]) { first = first - 1 }
+            while last + 2 < walls.len() && same_width(walls, last + 1, width) && covers(level, floor, walls[last + 1], walls[last + 2])
+                && covers(level, roof, walls[last + 1], walls[last + 2]) { last = last + 1 }
             let boxes = last - first >= 2 && width < 45.0 && width < (roof - floor) * 2.0
             if ticks && !boxes { continue }
             if !boxes { last = i }
@@ -144,6 +147,19 @@ test "a side drawn in pieces still makes a cell and equal cells make character b
     let whole: Vec<Edge> = [Edge { at: 0.0, from: 10.0, to: 30.0 }, Edge { at: 80.0, from: 10.0, to: 30.0 }]
     assert spot(level, whole, 25.0, 20.0, mut cells) == 1
     assert cells[0].width == 80.0
+}
+
+test "the space between the last box and the table's side is not a box" {
+    let level: Vec<Edge> = [Edge { at: 10.0, from: 0.0, to: 80.0 }, Edge { at: 30.0, from: 0.0, to: 80.0 }]
+    let upright: Vec<Edge> = []
+    let cells: Vec<Cell> = [Cell { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }]
+    for i in 0..5 {
+        upright.push(Edge { at: i.to_f64() * 20.0, from: 10.0, to: 30.0 })
+        cells.push(cells[0])
+    }
+    upright.push(Edge { at: 101.0, from: 0.0, to: 200.0 })
+    cells.push(cells[0])
+    assert spot(level, upright, 5.0, 20.0, mut cells) == 5
 }
 
 test "ticks that rise from the floor divide a date into character boxes" {
