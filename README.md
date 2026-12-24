@@ -108,7 +108,20 @@ Work on copies of simple documents. Bookmarks, links between pages, and the titl
 
 ## How it works
 
-[Blood](https://github.com/anomalyco/blood) manages page identities, order, rotation and extraction, the size of photo pages, ink geometry and which search result to stay on after an edit, in a static library. The Swift app uses AppKit for controls, PDFKit for rendering and annotations, and Quartz for image optimization. `core/text.blood` edits page text without third-party code. PDFKit first rewrites the page into a regular form, Weaver changes only the affected text operators, and the result is kept only if the page gained and lost exactly the letters you asked for. The app, CLI and stdio server share the page plan and export checks.
+Weaver's logic is written in [Blood](https://github.com/anomalyco/blood) and built as a static library. Swift draws the window and calls Apple's frameworks: AppKit for controls, PDFKit for rendering and annotations, Vision for scans and Quartz for image optimization.
+
+| Blood file | What it does |
+|---|---|
+| `core/pdf.blood` | Reads, changes and writes PDF files |
+| `core/text.blood` | Edits page text, and finds the lines and boxes a page draws |
+| `core/forms.blood` | Writes filled form fields and checks required ones |
+| `core/rules.blood`, `core/geometry.blood` | Snap text and ticks to lines and boxes, resize, zoom and fit |
+| `core/lib.blood` | Page order, rotation, extraction and ink |
+| `core/state.blood` | Which commands are available, window layout, bookmark targets and scan text |
+| `core/compress.blood` | Size limits and finding changed areas |
+| `core/automation.blood` | The command line and the stdio server |
+
+To edit text, PDFKit first rewrites the page into a regular form. Weaver changes only the affected text operators, and keeps the result only if the page gained and lost exactly the letters you asked for. The app, command line and stdio server share the page plan and export checks.
 
 ## Contributing and license
 

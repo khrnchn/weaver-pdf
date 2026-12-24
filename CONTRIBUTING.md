@@ -9,7 +9,7 @@ Start with a small, reproducible change. For an issue, include the macOS version
 3. Run `make test` from the project root. AppKit checks require a logged-in graphical session.
 4. Use `make run` to try the change. If you change packaging, also run `make dmg`.
 
-Keep page-order logic in `core/lib.blood` and use the shared Swift page plan and output validation for the GUI and automation. Add a regression test for a bug. Test PDF changes with generated inputs, reopen the result and confirm source files stay unchanged.
+Write logic in Blood, under `core/`, and keep Swift for views and calls to Apple frameworks. Swift calls Blood through functions exported as `weaver_*`. Pass whole pages or lists in one call, check `blood_last_trap_code()` after it, and free any bytes it returns. An export that can return no bytes must return `Option<MutPtr<u8>>`, because a null `MutPtr` traps in the app but not in `blood test`. Use the shared page plan and output validation for the GUI and automation. Add a regression test for a bug. Test PDF changes with generated inputs, reopen the result and confirm source files stay unchanged.
 
 For interface changes, check the smallest window and a wide window in both appearances. Try keyboard focus, Escape, disabled actions and the overflow menu. Include screenshots with synthetic content when useful.
 
