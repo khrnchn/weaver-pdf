@@ -310,6 +310,78 @@ pub fn drawn(mut points: [f64]) -> Cell {
     Cell { x: left, y: bottom, width, height }
 }
 
+// One stroke for a line, or for an arrow that doubles back to draw its head. `straight` keeps to steps of 45 degrees.
+// Return how many numbers were written to `out`, or 0 when the ends are too close to aim.
+@export("weaver_arrow")
+pub fn arrow(x: f64, y: f64, to_x: f64, to_y: f64, width: f64, head: bool, straight: bool, mut out: [f64]) -> i32 {
+    let dx = to_x - x
+    let dy = to_y - y
+    if straight {
+        let across = std.f64.abs(dx)
+        let up = std.f64.abs(dy)
+        // The tangent of 22.5 degrees, halfway to the next step.
+        if up < across * 0.4142 { dy = 0.0 } else if across < up * 0.4142 { dx = 0.0 } else {
+            let side = (across + up) / 2.0
+            dx = if dx < 0.0 { -side } else { side }
+            dy = if dy < 0.0 { -side } else { side }
+        }
+    }
+    let length = std.f64.sqrt(dx * dx + dy * dy)
+    if out.len() < 10 || !(length >= 4.0) || !(length < 1000000.0) { return 0 }
+    out[0] = x
+    out[1] = y
+    out[2] = x + dx
+    out[3] = y + dy
+    if !head { return 4 }
+    let reach = std.f64.min(8.0 + width * 3.0, length / 2.0)
+    let back_x = dx / length * reach
+    let back_y = dy / length * reach
+    out[4] = out[2] - back_x - back_y * 0.55
+    out[5] = out[3] - back_y + back_x * 0.55
+    out[6] = out[2]
+    out[7] = out[3]
+    out[8] = out[2] - back_x + back_y * 0.55
+    out[9] = out[3] - back_y - back_x * 0.55
+    10
+}
+
+test "an arrow points where it was dragged and Shift straightens it" {
+    let out = Vec.filled(10, 0.0f64)
+    assert arrow(0.0, 0.0, 100.0, 0.0, 2.0, true, false, mut out) == 10
+    assert out[2] == 100.0 && out[3] == 0.0 && out[4] == 86.0 && out[8] == 86.0 && out[5] == -out[9] && out[5] > 7.0
+    assert arrow(0.0, 0.0, 100.0, 10.0, 2.0, false, true, mut out) == 4
+    assert out[2] == 100.0 && out[3] == 0.0
+    assert arrow(0.0, 0.0, -9.0, 100.0, 2.0, false, true, mut out) == 4
+    assert out[2] == 0.0 && out[3] == 100.0
+    assert arrow(0.0, 0.0, -90.0, 110.0, 2.0, false, true, mut out) == 4
+    assert out[2] == -100.0 && out[3] == 100.0
+    assert arrow(5.0, 5.0, 6.0, 5.0, 2.0, true, false, mut out) == 0
+}
+
+// Where a page number goes: centered above the bottom edge as the page is seen, `turn` degrees clockwise.
+// `width` and `height` are of the upright text. The result is in page coordinates.
+@export("weaver_footer")
+pub fn footer(move page: Cell, turn: i32, width: f64, height: f64) -> Cell {
+    let middle_x = page.x + page.width / 2.0
+    let middle_y = page.y + page.height / 2.0
+    let inset = 22.0 + height / 2.0
+    if turn == 90 { return Cell { x: page.x + page.width - inset - height / 2.0, y: middle_y - width / 2.0, width: height, height: width } }
+    if turn == 270 { return Cell { x: page.x + inset - height / 2.0, y: middle_y - width / 2.0, width: height, height: width } }
+    let y = if turn == 180 { page.y + page.height - inset } else { page.y + inset }
+    Cell { x: middle_x - width / 2.0, y: y - height / 2.0, width, height }
+}
+
+test "a page number sits at the bottom of the page as it is seen" {
+    let up = footer(Cell { x: 10.0, y: 20.0, width: 100.0, height: 200.0 }, 0, 20.0, 10.0)
+    assert up.x == 50.0 && up.y == 42.0 && up.width == 20.0
+    let right = footer(Cell { x: 10.0, y: 20.0, width: 100.0, height: 200.0 }, 90, 20.0, 10.0)
+    assert right.x == 78.0 && right.y == 110.0 && right.height == 20.0
+    let down = footer(Cell { x: 10.0, y: 20.0, width: 100.0, height: 200.0 }, 180, 20.0, 10.0)
+    assert down.x == 50.0 && down.y == 188.0
+    let left = footer(Cell { x: 10.0, y: 20.0, width: 100.0, height: 200.0 }, 270, 20.0, 10.0)
+    assert left.x == 32.0 && left.y == 110.0
+}
+
 // Round the corners a mouse leaves in a stroke. `points` holds x and y pairs. `out` takes four times as many, less three
 // pairs: the curve goes through every point, eased a little toward its neighbors first. Return -1 for a wrong size.
 @export("weaver_smooth")

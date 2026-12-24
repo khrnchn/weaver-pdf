@@ -119,7 +119,8 @@ final class Reader: NSObject, NSWindowDelegate {
                                        #selector(highlight): .highlight, #selector(underline): .underline,
                                        #selector(strikeout): .strikeout, #selector(note): .note, #selector(penTool): .pen,
                                        #selector(boxTool): .box, #selector(sign): .sign, #selector(tick): .tick,
-                                       #selector(cross): .cross, #selector(dateTool): .date, #selector(redact): .redact]
+                                       #selector(cross): .cross, #selector(dateTool): .date, #selector(redact): .redact,
+                                       #selector(arrowTool): .arrow, #selector(lineTool): .line]
         let modes: [Selector: Bool] = [#selector(toggleRail): showRail, #selector(find): finding,
                                        #selector(fit): fitMode == .page, #selector(fitWidth): fitMode == .width]
         for (action, button) in buttons {

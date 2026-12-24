@@ -197,11 +197,11 @@ enum Tab: Int, CaseIterable {
                             #selector(Reader.printPages)]
         case .comment: return [#selector(Reader.selectTool), nil, #selector(Reader.highlight), #selector(Reader.underline),
                                #selector(Reader.strikeout), #selector(Reader.note), #selector(Reader.penTool),
-                               #selector(Reader.boxTool), nil, #selector(Reader.textTool), #selector(Reader.tick),
+                               #selector(Reader.arrowTool), #selector(Reader.boxTool), nil, #selector(Reader.textTool), #selector(Reader.tick),
                                #selector(Reader.cross), #selector(Reader.dateTool), #selector(Reader.sign)]
         case .pages: return [#selector(Reader.rotate), #selector(Reader.earlier), #selector(Reader.later),
-                             #selector(Reader.removePage), nil, #selector(Reader.combine), #selector(Reader.extract),
-                             #selector(Reader.splitCopy), nil, #selector(Reader.recognize), #selector(Reader.redact)]
+                             #selector(Reader.removePage), nil, #selector(Reader.addBlank), #selector(Reader.combine), #selector(Reader.extract),
+                             #selector(Reader.splitCopy), nil, #selector(Reader.addNumbers), #selector(Reader.recognize), #selector(Reader.redact)]
         }
     }
 }
@@ -313,14 +313,17 @@ extension Reader {
         tool("Strikeout", "strikethrough", #selector(strikeout), "Strike out text")
         tool("Note", "note.text", #selector(note), "Add a note (⇧⌘N)")
         tool("Draw", "pencil.tip", #selector(penTool), "Draw freehand (⇧⌘D)")
+        tool("Arrow", "arrow.up.right", #selector(arrowTool), "Point at something. Hold Shift to keep it straight.")
         tool("Rectangle", "rectangle", #selector(boxTool), "Draw a rectangle")
         tool("Signature", "signature", #selector(sign), "Draw, type or photograph a signature, then place it")
-        tool("Add PDFs", "doc.badge.plus", #selector(combine), "Append PDFs to this one (⇧⌘O)")
+        tool("Add PDFs", "doc.on.doc.fill", #selector(combine), "Append PDFs to this one (⇧⌘O)")
         tool("Image", "photo", #selector(addImage), "Add an image to this page. You can also paste or drop one.")
         tool("Compress", "arrow.down.right.and.arrow.up.left", #selector(compressCopy), "Export a smaller copy, or one under a size you choose")
         tool("Print", "printer", #selector(printPages), "Print with your changes (⌘P)")
         tool("Read Scans", "text.viewfinder", #selector(recognize), "Make scanned pages searchable. Pages stay on this Mac.")
         tool("Redact", "rectangle.fill", #selector(redact), "Black out something and remove it from the exported copy for good")
+        tool("Blank Page", "doc.badge.plus", #selector(addBlank), "Insert a blank page after this one")
+        tool("Numbers", "number", #selector(addNumbers), "Number every page. Use it again after moving pages.")
         tool("Rotate", "rotate.right", #selector(rotate), "Rotate selected pages clockwise (⌘R)")
         tool("Earlier", "arrow.up", #selector(earlier), "Move selected pages earlier (⇧⌘[)")
         tool("Later", "arrow.down", #selector(later), "Move selected pages later (⇧⌘])")

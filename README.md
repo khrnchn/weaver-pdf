@@ -4,7 +4,7 @@
 
 <h1 align="center">Weaver PDF</h1>
 
-Weaver is a native, offline PDF editor for Apple Silicon Macs. Search a document, rearrange its pages, combine files, add notes and export a new PDF. Your originals stay untouched.
+Weaver is a native, offline PDF editor for Apple Silicon Macs. Fill and sign forms, edit text, add images, redact, rearrange pages and export a new PDF. Your originals stay untouched.
 
 ## Download
 
@@ -18,7 +18,7 @@ You only do this once per version. This is a beta, so check each exported PDF be
 
 ## Work with a PDF
 
-Drop one file on the welcome screen or press ⌘O. Use File → Create PDF from Images to start with JPEG, PNG, HEIC or TIFF files. Every page of a TIFF is included, and large photos are sized to fit A4 or Letter without losing pixels. You can change page order before exporting.
+Drop a file on the window or press ⌘O. Each PDF opens in its own tab, and File → Open Recent lists earlier ones. Use File → Create PDF from Images to start with JPEG, PNG, HEIC or TIFF files. Every page of a TIFF is included, and large photos are sized to fit A4 or Letter without losing pixels. You can change page order before exporting.
 
 If a PDF needs a password, Weaver asks for it and does not store it. Tick **Require a password to open** when you export to lock a copy. Weaver keeps no recovery copy of these files, since it would be readable without the password.
 
@@ -42,7 +42,8 @@ If a PDF needs a password, Weaver asks for it and does not store it. Tick **Requ
 | Highlight or underline | ⇧⌘H or ⇧⌘U |
 | Add a note | ⇧⌘N |
 | Draw | ⇧⌘D |
-| Copy, cut or paste a signature, text box or drawing | ⌘C, ⌘X or ⌘V |
+| Redact | ⇧⌘R |
+| Copy, cut or paste a signature, image, text box or drawing | ⌘C, ⌘X or ⌘V |
 | Duplicate the picked item | ⌘D, or drag with Option |
 | Move the picked item | Arrow keys, with Shift for larger steps |
 | Export a copy | ⌘S |
@@ -64,7 +65,13 @@ With Select, click a note, text box, drawing, rectangle, signature or highlight 
 
 Edits stay on one line and do not reflow a paragraph. Some lines cannot be replaced: text inside images or scans, text in reusable graphics, right-to-left text, fonts without a Unicode map, and new text that would leave the page or run into its neighbor. Weaver then **covers** the line with a text box and says so. A cover leaves the original text in the file.
 
-Neither one is redaction. Weaver does not search for other copies of the text, such as in metadata, attachments or images, so do not rely on it to remove private information.
+Neither one is redaction. To remove private information, use **Redact**.
+
+**Redact** on the Pages tab blacks out what you drag over. Search for a word and choose Markup → Redact All Matches to mark every match at once. The marks are removed for good when you export: each marked page becomes a 300 dpi picture with nothing under the black boxes, and its other words are read back so they stay searchable. If the hidden words still appear on another page, in the bookmarks or in the title, Weaver says where. It cannot find them inside images or attachments, so check the exported copy before you share it.
+
+**Image** adds a picture to the page. You can also paste one or drop it on the page. It keeps its full resolution.
+
+On the Pages tab, **Blank Page** adds a page after the current one, and **Numbers** puts a page number at the foot of every page. Use Numbers again after you move pages and it replaces the old ones.
 
 If Weaver closes before you export, it offers your changes back the next time it opens. While you have unexported changes, it saves a copy about every ten seconds in `~/Library/Application Support/Weaver PDF/Recovery`. Only your account can read it, it is left out of Time Machine, and it is deleted once you export, discard or undo the changes. The copy is not encrypted by Weaver. Recovered work starts with a fresh undo history.
 
@@ -72,11 +79,13 @@ Choose **Read Scans** on the Pages tab to make scanned pages searchable. Apple V
 
 Exported marks do not carry your account name. Names on annotations already in a file stay.
 
-Choose **Signature**, draw in the box and optionally check **Save to this Mac’s Keychain** before clicking **Place Signature**. Move the pointer to preview your ink, click to place it or press Escape to cancel. Saving is separate from placement. Next time, the saved drawing appears automatically. Use **Clear** to draw again, check **Replace saved signature** to update it, or choose **Forget Saved Signature** to remove it. This keeps one reusable drawing.
+Choose **Signature** to draw your signature, type it in one of five script styles, or use a photo of one on paper. Weaver cuts the ink out of the photo, so no paper shows on the page. A plain sheet in even light works best, and printed lines close to the signature can stay. Move the pointer to preview it, click to place it or press Escape to cancel.
+
+Tick **Save on this Mac to use again** to keep it in your Keychain. You can save up to six, and pick or remove them from the Signature button.
 
 Copy a placed signature with ⌘C and paste it on any page with ⌘V. It lands in the same place, upright on turned pages. To initial every page, right-click the ink and choose **Add to All Pages**. One undo removes them all. A copied signature stays on this Mac and is marked so clipboard managers can skip it. Other apps paste it as a picture with a clear background. Text copied from another app pastes as a text box.
 
-Ink signatures have no cryptographic signing function.
+These are pictures of a signature. Weaver does not sign with a digital certificate.
 
 Choose **Compress** for a smaller copy. Pick Balanced, or a limit such as Under 5 MB, or type your own such as 3 MB or 500 KB. With a limit, Weaver keeps the best of four image qualities that fits, and tells you the smallest readable size if none does. The save panel shows the sizes and a close view of the page before and after, so you can check small print first. You can cancel while it works. Weaver declines a compressed copy that would be larger or unchanged. Extraction, splitting and compression leave the working document's unsaved state intact.
 
@@ -134,6 +143,7 @@ Weaver's logic is written in [Blood](https://github.com/anomalyco/blood) and bui
 | `core/state.blood` | Which commands are available, window layout, bookmark targets and scan text |
 | `core/compress.blood` | Size limits and finding changed areas |
 | `core/cutout.blood` | Cuts a photographed signature out of its paper |
+| `core/lock.blood` | Locks an exported copy with a password (AES-256) |
 | `core/automation.blood` | The command line and the stdio server |
 
 To edit text, PDFKit first rewrites the page into a regular form. Weaver changes only the affected text operators, and keeps the result only if the page gained and lost exactly the letters you asked for. The app, command line and stdio server share the page plan and export checks.
