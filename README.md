@@ -49,7 +49,7 @@ Drag thumbnails to reorder pages. Shift-click a range or ⌘-click individual th
 
 Tools live in three tabs. Home has the common ones, Comment has markup and Pages has page actions. Zoom and page controls are in the bar at the bottom.
 
-With Select, click a note, text box, drawing, rectangle, signature or highlight to pick it. Drag to move it, drag a corner to resize it, double-click to edit its text and press Delete to remove it. Highlights stay on their text. A bar near the bottom of the page sets color, size and font. Notes and drawings saved by other apps can be moved and deleted too.
+With Select, click a note, text box, drawing, rectangle, signature or highlight to pick it. Drag to move it, drag a corner to resize it, double-click to edit its text and press Delete to remove it. Highlights stay on their text. A bar near the bottom of the page sets color, size and font. Double-click a reopened text box or note to edit it. Weaver replaces a changed annotation with an editable copy, so complex formatting can change. Undo restores the original.
 
 Edit Text covers a line with a matching background and lets you retype it. **The original text stays in the file and can still be searched or copied, so do not use it to hide private information.** Some embedded fonts are not recognized. Use the font menu to pick a closer match.
 

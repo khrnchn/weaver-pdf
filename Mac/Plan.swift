@@ -98,7 +98,9 @@ struct Plan {
             guard let page = original.copy() as? PDFPage else { return nil }
             output.insert(page, at: output.pageCount)
             if entry % 4 != 0 { page.rotation = (page.rotation + Int(entry % 4) * 90) % 360 }
-            let originals = page.annotations
+            // PDFKit may move Popup annotations next to their parent while copying.
+            // Only count selectable originals in both the source and the copy.
+            let originals = page.annotations.filter { $0.type != "Popup" && !($0 is MarkAnnotation) }
             for (i, rect) in edits[entry / 4] ?? [:] where originals.indices.contains(i) {
                 if !rect.isNull { originals[i].bounds = rect; continue }
                 if let popup = originals[i].popup { page.removeAnnotation(popup) }

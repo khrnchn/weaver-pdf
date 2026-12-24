@@ -195,9 +195,7 @@ extension Reader {
     func originalPositions(_ row: Int) -> [Int] {
         guard plan.pages.indices.contains(row), let source, let page = plan.sourcePage(row, in: source) else { return [] }
         let changes = plan.edits[plan.pages[row] / 4] ?? [:]
-        return page.annotations.indices.filter {
-            page.annotations[$0].type != "Popup" && !(page.annotations[$0] is MarkAnnotation) && changes[$0]?.isNull != true
-        }
+        return view.originals(on: page).indices.filter { changes[$0]?.isNull != true }
     }
 
     func clamped(_ rect: CGRect, to page: PDFPage) -> CGRect {

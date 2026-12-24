@@ -66,6 +66,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         var original: Markup?
         var covered: String?
         var minimumWidth: CGFloat?
+        var imported: Pick?
     }
 
     weak var reader: Reader?
@@ -227,7 +228,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         }
         guard let page = page(for: point, nearest: false) else { return }
         // Reopen text added earlier instead of stacking another box on it.
-        if reader.tool == .edit || reader.tool == .text, let pick = hit(point), reader.mark(pick)?.kind == .text {
+        if reader.tool == .edit || reader.tool == .text, let pick = hit(point),
+           annotation(for: pick)?.type == "FreeText" {
             picked = pick
             editPicked()
             return
@@ -439,7 +441,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         guard let copy = page.copy() as? PDFPage else { return .white }
         copy.rotation = 0
         let box = copy.bounds(for: .cropBox)
-        let image = copy.thumbnail(of: box.size, for: .cropBox)
+        let ratio = min(1, 1024 / max(1, box.width, box.height))
+        let image = copy.thumbnail(of: CGSize(width: box.width * ratio, height: box.height * ratio), for: .cropBox)
         guard let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data) else { return .white }
         let x = Int((rect.minX - 3 - box.minX) / box.width * CGFloat(bitmap.pixelsWide))
         let y = Int((box.maxY - rect.midY) / box.height * CGFloat(bitmap.pixelsHigh))
@@ -481,8 +484,17 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         if let mark = reader.mark(picked) {
             guard mark.kind == .text || mark.kind == .note else { return }
             begin(Session(mark: mark, row: picked.row, original: mark))
-        } else if let text = annotation(for: picked)?.contents, !text.isEmpty {
-            showPopover(text, editable: false, row: picked.row, rect: annotation(for: picked)!.bounds)
+        } else if let item = annotation(for: picked), ["Text", "FreeText"].contains(item.type ?? "") {
+            let kind: Markup.Kind = item.type == "Text" ? .note : .text
+            var mark = reader.newMark(kind, rect: item.bounds)
+            mark.text = item.contents ?? ""
+            mark.size = item.font?.pointSize ?? 12
+            mark.font = item.font?.fontName ?? "Helvetica"
+            mark.color = kind == .note ? item.color : (item.fontColor ?? .black)
+            if kind == .text && item.color.alphaComponent > 0 { mark.fill = item.color }
+            mark.turn = item.page?.rotation ?? 0
+            item.shouldDisplay = false
+            begin(Session(mark: mark, row: picked.row, original: mark, imported: picked))
         }
     }
 
@@ -596,6 +608,11 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
 
     func finishEditing() {
         guard let text = field else { return }
+        // Pasting or setting a field programmatically can finish before textDidChange runs.
+        if session?.mark.kind == .text, session?.mark.text != text.string {
+            session?.mark.text = text.string
+            grow()
+        }
         let value = session
         let open = popover
         field = nil
@@ -609,7 +626,20 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         value.mark.text = text.string
         let blank = text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let pick = Pick(row: value.row, target: .mark(value.mark.id))
-        if let original = value.original {
+        if let imported = value.imported, case let .original(position) = imported.target {
+            let item = annotation(for: imported)
+            item?.shouldDisplay = true
+            if let page = item?.page { annotationsChanged(on: page) }
+            if value.original != value.mark {
+                var next = reader.plan
+                let id = next.pages[value.row] / 4
+                next.edits[id, default: [:]][position] = .null
+                if !blank { next.marks[id, default: []].append(value.mark) }
+                next.selection = value.row
+                reader.commit(next)
+                if !blank { picked = pick }
+            }
+        } else if let original = value.original {
             if blank { picked = pick; reader.deletePicked() }
             else if original == value.mark { reader.sync(value.row) }
             else { reader.replace(pick, with: value.mark) }

@@ -492,6 +492,21 @@ extension Reader {
         box = view.document!.page(at: 0)!.annotations.first { $0.type == "Text" }!.bounds
         check(abs(box.midX - 210) < 2, "undo left the existing note at \(box)")
         check(!window.isDocumentEdited, "undoing everything left the document dirty")
+        let savedText = view.document!.page(at: 0)!.annotations.first { $0.type == "FreeText" }!
+        let target = CGPoint(x: savedText.bounds.midX, y: savedText.bounds.midY)
+        editTool()
+        press(target)
+        check(view.field?.string == savedText.contents, "reopened text did not become editable")
+        view.field!.string = "Updated after reopening"
+        view.finishEditing()
+        let changed = PDFDocument(data: view.document!.dataRepresentation()!)!
+        let boxes = changed.page(at: 0)!.annotations.filter { $0.type == "FreeText" }
+        check(boxes.count == 2 && boxes.contains { $0.contents == "Updated after reopening" },
+              "editing a reopened text box should replace it once, got \(boxes.map { $0.contents ?? "nil" }) in \(plan.edits)")
+        undo()
+        selectTool()
+        check(!window.isDocumentEdited && view.document!.page(at: 0)!.annotations.contains {
+            $0.contents == savedText.contents }, "undo failed to restore imported text")
         rotate()
         fit()
         settle()
