@@ -8,36 +8,32 @@ struct Compressed {
     var after: NSImage
 }
 
-// "Under 5 MB", "2.5" and "500 KB". A bare number is in MB. Sizes count in thousands, as Finder does.
 func sizeLimit(_ text: String) -> Int? {
-    let words = text.lowercased().replacingOccurrences(of: "under", with: "").trimmingCharacters(in: .whitespaces)
-    let scanner = Scanner(string: words)
-    guard let number = scanner.scanDouble(), number > 0, number < 100_000 else { return nil }
-    switch words[scanner.currentIndex...].trimmingCharacters(in: .whitespaces) {
-    case "", "mb": return Int(number * 1_000_000)
-    case "kb": return Int(number * 1_000)
-    default: return nil
-    }
+    var text = text
+    let bytes = text.withUTF8 { weaver_size_limit($0.baseAddress, $0.count) }
+    guard blood_last_trap_code() == 0, bytes >= 0 else { return nil }
+    return Int(bytes)
 }
 
-// Try gentle settings first and keep the first result that fits. Below 100 dots per inch small print stops being readable.
 private func shrink(_ data: Data, under limit: Int, stopped: () -> Bool) throws -> PDFOutput {
     guard let fits = PDFDocument(data: data) else { throw FileProblem.verification }
-    if data.count <= limit { return try PDFOutput(fits) }
-    var smallest = data.count
-    for (dots, quality) in [(200, 0.6), (150, 0.5), (130, 0.35), (100, 0.25)] {
+    var sizes = [UInt64(data.count)], setting = [0.0, 0.0], latest: PDFOutput?
+    while true {
+        let next = setting.withUnsafeMutableBufferPointer { weaver_shrink(UInt64(limit), sizes, sizes.count, $0.baseAddress, $0.count) }
+        guard blood_last_trap_code() == 0 else { throw FileProblem.verification }
+        if next < 0 { throw FileProblem.tooLarge(Int(-next)) }
+        if next == 1 { return try latest ?? PDFOutput(fits) }
         if stopped() { throw CancellationError() }
-        let images: [String: Any] = ["Compression Quality": quality, "ImageCompression": "ImageJPEGCompress",
-                                     "ImageScaleSettings": ["ImageResolution": dots, "ImageScaleInterpolate": true, "ImageSizeMax": 0, "ImageSizeMin": 0]]
+        let images: [String: Any] = ["Compression Quality": setting[1], "ImageCompression": "ImageJPEGCompress",
+                                     "ImageScaleSettings": ["ImageResolution": Int(setting[0]), "ImageScaleInterpolate": true, "ImageSizeMax": 0, "ImageSizeMin": 0]]
         guard let filter = QuartzFilter(properties: ["Name": "Weaver", "FilterType": 1, "Domains": ["Applications": true],
                                                      "FilterData": ["ColorSettings": ["ImageSettings": images]]]),
               let doc = PDFDocument(data: data), let untouched = PDFDocument(data: data) else { throw FileProblem.verification }
         let originals = (0..<untouched.pageCount).compactMap { untouched.page(at: $0) }
         let output = try withExtendedLifetime(untouched) { try PDFOutput(doc, filter: filter, originals: originals) }
-        if output.data.count <= limit { return output }
-        smallest = min(smallest, output.data.count)
+        sizes.append(UInt64(output.data.count))
+        latest = output
     }
-    throw FileProblem.tooLarge(smallest)
 }
 
 // The same crop of the page that changed most, drawn at twice its printed size.
@@ -63,21 +59,13 @@ private func compare(_ old: Data, _ output: PDFOutput) throws -> Compressed {
         let whole = CGRect(x: 0, y: 0, width: turned ? box.height : box.width, height: turned ? box.width : box.height)
         guard whole.width >= size.width, whole.height >= size.height, max(whole.width, whole.height) < 5000 else { continue }
         let first = draw(old, whole, 1), second = draw(new, whole, 1)
-        for y in stride(from: 0, through: whole.height - size.height, by: size.height / 2) {
-            for x in stride(from: 0, through: whole.width - size.width, by: size.width / 2) {
-                // Prefer ink that changed. Paper grain alone says little about readability.
-                var change = 0
-                for py in stride(from: Int(y), to: Int(y + size.height), by: 2) {
-                    for px in stride(from: Int(x), to: Int(x + size.width), by: 2) {
-                        let at = min(py, first.pixelsHigh - 1) * first.bytesPerRow + min(px, first.pixelsWide - 1) * 4
-                        let was = Int(first.bitmapData![at]), now = Int(second.bitmapData![at])
-                        if was < 200 { change += abs(was - now) }
-                    }
-                }
-                // Bitmap rows run down from the top, page coordinates run up.
-                if change > best.change { best = (row, CGRect(x: x, y: whole.height - y - size.height, width: size.width, height: size.height), change) }
-            }
+        var origin = [0.0, 0.0]
+        let change = origin.withUnsafeMutableBufferPointer {
+            weaver_changed(first.bitmapData, first.bytesPerRow * first.pixelsHigh, second.bitmapData, second.bytesPerRow * second.pixelsHigh,
+                           UInt64(first.bytesPerRow), whole.width, whole.height, $0.baseAddress, $0.count)
         }
+        guard blood_last_trap_code() == 0, change >= 0 else { throw FileProblem.verification }
+        if change > best.change { best = (row, CGRect(origin: CGPoint(x: origin[0], y: origin[1]), size: size), Int(change)) }
     }
     func picture(_ doc: PDFDocument) -> NSImage {
         let image = NSImage(size: CGSize(width: size.width * 2, height: size.height * 2))

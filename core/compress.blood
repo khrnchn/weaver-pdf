@@ -1,0 +1,273 @@
+namespace core
+
+// The spaces that a typed size may carry around its number and unit.
+fn blank(c: u32) -> bool {
+    c == 9 || c == 32 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200B) || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+// Read "Under 5 MB", "2.5" or "500 KB" as bytes. A bare number is in MB. Sizes count in thousands, as Finder does.
+// Return -1 for anything else.
+@export("weaver_size_limit")
+pub fn size_limit(text: [u8]) -> i64 {
+    let typed = try { std.text.from_utf8_slice(text)? } catch { std.Malformed { .. } => return -1 }
+    let lower: Vec<u32> = []
+    for c in typed.chars() {
+        // The Kelvin sign lowercases to k.
+        lower.push(if c >= 'A' && c <= 'Z' { c + 32 } else if c == 0x212A { 'k' } else { c })
+    }
+    let under: [u32; 5] = [117, 110, 100, 101, 114]
+    let words: Vec<u32> = []
+    let skip: u64 = 0
+    for i in 0..lower.len() {
+        if skip > 0 {
+            skip = skip - 1
+            continue
+        }
+        let found = i + 5 <= lower.len()
+        for j in 0..5 {
+            if found && lower[i + j] != under[j] { found = false }
+        }
+        if found { skip = 4 } else { words.push(lower[i]) }
+    }
+    let at: u64 = 0
+    let end = words.len()
+    while end > 0 && blank(words[end - 1]) { end = end - 1 }
+    // Line breaks may lead the number, but not follow it.
+    while at < end && (blank(words[at]) || (words[at] >= 10 && words[at] <= 13) || words[at] == 0x85 || words[at] == 0x2028 || words[at] == 0x2029) {
+        at = at + 1
+    }
+    if at < end && words[at] == '+' { at = at + 1 }
+
+    // Where each script's decimal digits start.
+    let zeros: [u32; 37] = [0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6,
+        0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50,
+        0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10]
+    // Rewrite the number in plain ASCII: digits, one point, and an exponent.
+    let plain = std.bytes.Bytes.new()
+    let digits: u64 = 0
+    let point = false
+    let exponent = false
+    while at < end {
+        let c = words[at]
+        let digit: u32 = 10
+        for zero in zeros {
+            if c >= zero && c < zero + 10 { digit = c - zero }
+        }
+        if digit < 10 {
+            plain.push_byte((digit + 48).to_u8())
+            digits = digits + 1
+        } else if c == '.' && !point && !exponent {
+            if digits == 0 { plain.push_byte('0') }
+            plain.push_byte('.')
+            point = true
+        } else if c == 'e' && !exponent && digits > 0 && at + 1 < end {
+            let next = words[at + 1]
+            let signed = next == '+' || next == '-'
+            let first = at + (if signed { 2u64 } else { 1u64 })
+            let followed = false
+            for zero in zeros {
+                if first < end && words[first] >= zero && words[first] < zero + 10 { followed = true }
+            }
+            if !followed { break }
+            if point { plain.push_byte('0') }
+            plain.push_byte('e')
+            if signed {
+                plain.push_byte(next.to_u8())
+                at = at + 1
+            }
+            exponent = true
+        } else { break }
+        at = at + 1
+    }
+    if digits == 0 { return -1 }
+    if point && !exponent { plain.push_byte('0') }
+    let number = try { std.num.parse_f64_bytes(plain.view_of())? } catch { std.Malformed { .. } => -1.0 }
+    if !(number > 0.0 && number < 100000.0) { return -1 }
+
+    while at < end && blank(words[at]) { at = at + 1 }
+    let mb = end - at == 2 && words[at] == 'm' && words[at + 1] == 'b'
+    let kb = end - at == 2 && words[at] == 'k' && words[at + 1] == 'b'
+    if at == end || mb { return (number * 1000000.0).to_i64() }
+    if kb { return (number * 1000.0).to_i64() }
+    -1
+}
+
+// Choose what to do about a size limit. `sizes` is the original's size, then each attempt's.
+// Return 1 to keep the last of those, 0 to try `setting` (dots per inch, JPEG quality), or minus the
+// smallest size once every setting has been tried. Gentle settings come first, and below 100 dots per
+// inch small print stops being readable.
+@export("weaver_shrink")
+pub fn shrink(limit: u64, sizes: [u64], mut setting: [f64]) -> i64 {
+    if sizes.len() == 0 || setting.len() != 2 { return 0 }
+    if sizes[sizes.len() - 1] <= limit { return 1 }
+    let dots: [f64; 4] = [200.0, 150.0, 130.0, 100.0]
+    let quality: [f64; 4] = [0.6, 0.5, 0.35, 0.25]
+    let tried = sizes.len() - 1
+    if tried < 4 {
+        setting[0] = dots[tried]
+        setting[1] = quality[tried]
+        return 0
+    }
+    let smallest = sizes[0]
+    for size in sizes {
+        if size < smallest { smallest = size }
+    }
+    -(smallest.to_i64())
+}
+
+// Find the 150 by 100 point crop where ink changed most between two drawings of a page, one pixel per point.
+// The drawings are RGBA rows from the top down, `width` by `height` points. Windows overlap by half, and
+// every second pixel each way is sampled. Only red counts, and only where the old page is darker than 200,
+// since paper grain alone says little about readability.
+// Return the change and write the crop's origin, in page coordinates, to `crop`. The earliest window
+// wins a tie. Return -1 when the page or the buffers are too small.
+@export("weaver_changed")
+pub fn changed(old: [u8], new: [u8], row_bytes: u64, width: f64, height: f64, mut crop: [f64]) -> i64 {
+    if !(width >= 150.0 && width < 5000.0 && height >= 100.0 && height < 5000.0) || crop.len() != 2 { return -1 }
+    let wide = width.to_u64()
+    let high = height.to_u64()
+    if row_bytes < wide * 4 || row_bytes > 1000000 { return -1 }
+    let needed = (high - 1) * row_bytes + wide * 4
+    if old.len() < needed || new.len() < needed { return -1 }
+    let columns = ((width - 150.0) / 75.0).to_u64() + 1
+    // A window is two bands of 50 rows high, so each band is summed once and used twice.
+    let bands = ((height - 100.0) / 50.0).to_u64() + 2
+    let above: Vec<u32> = []
+    let band: Vec<u32> = []
+    for i in 0..columns {
+        above.push(0)
+        band.push(0)
+    }
+    // One in the red byte of every second pixel, so the dot product adds those two differences.
+    let red = std.simd.u8x16.from_array([1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0])
+    let zero = std.simd.u8x16.splat(0)
+    let best: i64 = -1
+    for j in 0..bands {
+        for i in 0..columns {
+            let sum = std.simd.u32x4.splat(0)
+            let last: u32 = 0
+            for row in 0..25 {
+                let start = (j * 50 + row * 2) * row_bytes + i * 300
+                let was = old[start..start + 600]
+                let now = new[start..start + 600]
+                // 75 samples, 8 bytes apart.
+                for pair in 0..37 {
+                    let a = std.simd.u8x16.load_slice(was, pair * 16)
+                    let b = std.simd.u8x16.load_slice(now, pair * 16)
+                    let apart = std.simd.u8x16.sat_sub(a, b) | std.simd.u8x16.sat_sub(b, a)
+                    let inked = std.simd.u8x16.in_range(a, 0, 199)
+                    sum = std.simd.u8x16.udot(sum, std.simd.u8x16.select(inked, apart, zero), red)
+                }
+                let a = was[592]
+                let b = now[592]
+                if a < 200 { last = last + (if a > b { a - b } else { b - a }).to_u32() }
+            }
+            band[i] = std.simd.u32x4.reduce_add(sum) + last
+        }
+        if j > 0 {
+            for i in 0..columns {
+                let change = (above[i] + band[i]).to_i64()
+                if change > best {
+                    best = change
+                    crop[0] = i.to_f64() * 75.0
+                    crop[1] = height - (j - 1).to_f64() * 50.0 - 100.0
+                }
+            }
+        }
+        for i in 0..columns {
+            above[i] = band[i]
+        }
+    }
+    best
+}
+
+test "typed sizes" {
+    assert size_limit(std.bytes.of_str("Under 5 MB")) == 5000000
+    assert size_limit(std.bytes.of_str("2.5")) == 2500000
+    assert size_limit(std.bytes.of_str("500 kb")) == 500000
+    assert size_limit(std.bytes.of_str(".5kb")) == 500
+    assert size_limit(std.bytes.of_str("5.mb")) == 5000000
+    assert size_limit(std.bytes.of_str("1E2 kb")) == 100000
+    assert size_limit(std.bytes.of_str("+1.5e+1kb")) == 15000
+    assert size_limit(std.bytes.of_str("UnDeR 3")) == 3000000
+    assert size_limit(std.bytes.of_str("500 \u{212A}B")) == 500000
+    assert size_limit(std.bytes.of_str("\u{FF15}")) == 5000000
+    assert size_limit(std.bytes.of_str("\n5")) == 5000000
+    for bad in ["Balanced", "0", "-3 MB", "abc", "", ".", "5\n", "2,5", "1 2", "1e", "1emb", "5e400", "100000", "inf", "0x10", "5 m b"] {
+        assert size_limit(std.bytes.of_str(bad)) == -1
+    }
+}
+
+test "gentle settings first, then the smallest size" {
+    let setting: Vec<f64> = [0.0, 0.0]
+    let fits: Vec<u64> = [100]
+    assert shrink(100, fits, mut setting) == 1
+    let large: Vec<u64> = [900]
+    assert shrink(100, large, mut setting) == 0
+    assert setting[0] == 200.0 && setting[1] == 0.6
+    let tried: Vec<u64> = [900, 500, 400, 300]
+    assert shrink(100, tried, mut setting) == 0
+    assert setting[0] == 100.0 && setting[1] == 0.25
+    let spent: Vec<u64> = [900, 500, 200, 300, 250]
+    assert shrink(100, spent, mut setting) == -200
+    assert shrink(250, spent, mut setting) == 1
+}
+
+// The same search, one pixel at a time.
+fn changed_slowly(old: [u8], new: [u8], row_bytes: u64, width: f64, height: f64, mut crop: [f64]) -> i64 {
+    let best: i64 = -1
+    let y: u64 = 0
+    while y.to_f64() <= height - 100.0 {
+        let x: u64 = 0
+        while x.to_f64() <= width - 150.0 {
+            let change: i64 = 0
+            for row in 0..50 {
+                for column in 0..75 {
+                    let at = (y + row * 2) * row_bytes + (x + column * 2) * 4
+                    let was = old[at].to_i64()
+                    let now = new[at].to_i64()
+                    if was < 200 { change = change + (if was > now { was - now } else { now - was }) }
+                }
+            }
+            if change > best {
+                best = change
+                crop[0] = x.to_f64()
+                crop[1] = height - y.to_f64() - 100.0
+            }
+            x = x + 75
+        }
+        y = y + 50
+    }
+    best
+}
+
+test "the crop search matches a pixel by pixel one" {
+    let width = 612.5
+    let height = 351.25
+    let row_bytes: u64 = 612 * 4 + 16
+    let seed: u64 = 7
+    let old: Vec<u8> = []
+    let new: Vec<u8> = []
+    for i in 0..(row_bytes * 351) {
+        seed = (seed * 1664525 + 1013904223) % 4294967296
+        old.push((seed >> 24).to_u8())
+        new.push(((seed >> 12) % 256).to_u8())
+    }
+    let crop: Vec<f64> = [0.0, 0.0]
+    let expected: Vec<f64> = [0.0, 0.0]
+    for round in 0..4 {
+        assert changed(old, new, row_bytes, width, height, mut crop) == changed_slowly(old, new, row_bytes, width, height, mut expected)
+        assert crop[0] == expected[0] && crop[1] == expected[1]
+        // Blank out a stretch so the winner moves.
+        for i in 0..(row_bytes * 80) {
+            new[row_bytes * 80 * round + i] = old[row_bytes * 80 * round + i]
+        }
+    }
+    assert changed(old, old, row_bytes, width, height, mut crop) == 0
+    assert crop[0] == 0.0 && crop[1] == height - 100.0
+    assert changed(old, new, row_bytes, 149.0, height, mut crop) == -1
+    assert changed(old, new, row_bytes, width, 5000.0, mut crop) == -1
+    assert changed(old, new, 100, width, height, mut crop) == -1
+    let short: Vec<u8> = [0]
+    assert changed(old, short, row_bytes, width, height, mut crop) == -1
+}
