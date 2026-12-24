@@ -1,0 +1,852 @@
+namespace core.pdf
+
+// Files written by Quartz: a plain cross-reference table and one object after another. Anything else is refused.
+//
+// A `File` owns everything. `bytes` starts as a copy of the file, and new text and stream data go after it. Nodes
+// are small copyable values that point into the file they came from, so never pass one to another file. Editing
+// makes a new node: `let page = file.set(file.head(n), "Rotate", .Number(90.0))`, then `file.put(n, page)`.
+
+@derive(Eq)
+pub struct TextProblem { pub reason: str }
+
+const STRUCTURE: str = "This page has a structure Weaver cannot edit."
+const MAX_DEPTH: u64 = 256
+const MAX_NUMBER: u64 = 8_388_607
+const MAX_SPARE: u64 = 268_435_456
+
+@derive(Copy, Eq)
+pub struct Span { pub start: u64, pub len: u64 }
+
+// `None` is a missing entry. The format's own null stays a word, like true and false.
+@derive(Copy)
+pub enum Node { None, Number(f64), Name(Span), String(Span), Word(Span), Array(Span), Dict(Span), Ref(u64) }
+
+@derive(Copy)
+pub struct Entry { pub key: Span, pub value: Node }
+
+@derive(Copy)
+pub struct Object { pub number: u64, pub head: Node, pub stream: Option<Span> }
+
+pub struct File {
+    pub bytes: Vec<u8> = []
+    pub items: Vec<Node> = []
+    pub entries: Vec<Entry> = []        // Each dictionary's entries are sorted by key, without repeats.
+    pub objects: Vec<Object> = []       // Sorted by number.
+    pub trailer: Node = .None
+    pub root: u64 = 0
+    pub page: u64 = 0                   // The first page object. A file made for text editing has only one.
+}
+
+// Reads tokens from `file.bytes`, starting at `at` and stopping before `end`.
+@derive(Copy)
+pub struct Lexer { pub at: u64, pub end: u64 }
+
+// 1 for blanks, 2 for delimiters.
+const KINDS: [u8; 256] = [
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 0, 0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+pub fn File.skip_blanks(file: File, mut lexer: Lexer) {
+    let src = file.bytes.view_of()[..lexer.end]
+    let at = lexer.at
+    while at < src.len() {
+        if src[at] == '%' {
+            while at < src.len() && src[at] != '\n' && src[at] != '\r' { at += 1 }
+        } else if KINDS[src[at].to_u64()] == 1 { at += 1 } else { break }
+    }
+    lexer.at = at
+}
+
+// The next value, or `None` at the end. Unfinished strings and lists end with the input, and a stray delimiter is
+// a word. Fails only for nesting too deep or a reference to an impossible number.
+pub fn File.next(mut file: File, mut lexer: Lexer) -> Node fails { TextProblem } { read(mut file, mut lexer, 0)? }
+
+fn read(mut file: File, mut lexer: Lexer, depth: u64) -> Node fails { TextProblem } {
+    file.skip_blanks(mut lexer)
+    let src = file.bytes.view_of()[..lexer.end]
+    let start = lexer.at
+    if start >= src.len() { return .None }
+    let first = src[start]
+    let twice = start + 1 < src.len() && src[start + 1] == first
+    if first == '[' || first == '<' && twice {
+        if depth == MAX_DEPTH { fail TextProblem { reason: STRUCTURE } }
+        lexer.at = start + (if first == '[' { 1 } else { 2 })
+        let list: Vec<Node> = []
+        while true {
+            let item = read(mut file, mut lexer, depth + 1)?
+            if item is .None { break }
+            if item is .Word(word) {
+                let text = file.view(word)
+                if std.bytes.eq(text, if first == '[' { "]" } else { ">>" }) { break }
+                let count = list.len()
+                if std.bytes.eq(text, "R") && count > 1 && list[count - 2] is .Number(_) {
+                    let .Some(number) = whole(list[count - 2]) else { fail TextProblem { reason: STRUCTURE } }
+                    list.truncate(count - 2)
+                    list.push(.Ref(number))
+                    continue
+                }
+            }
+            list.push(item)
+        }
+        if first == '[' { return file.array(list) }
+        let pairs: Vec<Entry> = []
+        for i in 0..(list.len() / 2) {
+            if list[i * 2] is .Name(key) { pairs.push(Entry { key, value: list[i * 2 + 1] }) }
+        }
+        return file.dict(mut pairs)
+    }
+    if first == '>' && twice {
+        lexer.at = start + 2
+        return .Word(Span { start, len: 2 })
+    }
+    if first == '<' { return .String(read_hex(mut file, mut lexer)) }
+    if first == '(' { return .String(read_literal(mut file, mut lexer)) }
+    let at = if first == '/' { start + 1 } else { start }
+    let begin = at
+    let escaped = false
+    let plain = true
+    while at < src.len() && KINDS[src[at].to_u64()] == 0 {
+        if src[at] == '#' { escaped = true }
+        if src[at] >= 128 { plain = false }
+        at += 1
+    }
+    lexer.at = at
+    if first != '/' {
+        if at == start {
+            lexer.at = start + 1
+            return .Word(Span { start, len: 1 })
+        }
+        if first < 58 {
+            let value = std.num.parse_f64_bytes(src[start..at]) ?? std.f64.NAN
+            if value.is_finite() { return .Number(value) }
+        }
+    }
+    let span = Span { start: begin, len: at - begin }
+    if !plain && !std.bytes.is_valid_utf8(src[begin..at]) {
+        span = file.text(std.text.from_utf8_lossy(src[begin..at]))
+    }
+    if first != '/' { return .Word(span) }
+    if escaped {
+        // An escape stands for a character of that code, so 128 and up take two bytes here.
+        let name: Vec<u8> = []
+        let raw = file.view(span)
+        let i: u64 = 0
+        while i < raw.len() {
+            let high = if raw[i] == '#' && i + 2 < raw.len() { std.enc.HEX_VALUES[raw[i + 1].to_u64()] } else { 255 }
+            let low = if high < 16 { std.enc.HEX_VALUES[raw[i + 2].to_u64()] } else { 255 }
+            if low < 16 {
+                let _ = name.push_scalar((high * 16 + low).to_u32())
+                i += 3
+            } else {
+                name.push(raw[i])
+                i += 1
+            }
+        }
+        span = file.text(name)
+    }
+    .Name(span)
+}
+
+fn read_hex(mut file: File, mut lexer: Lexer) -> Span {
+    let start = file.bytes.len()
+    let at = lexer.at + 1
+    let high: u8 = 255
+    while at < lexer.end && file.bytes[at] != '>' {
+        let digit = std.enc.HEX_VALUES[file.bytes[at].to_u64()]
+        if digit < 16 {
+            if high < 16 {
+                file.bytes.push(high * 16 + digit)
+                high = 255
+            } else { high = digit }
+        }
+        at += 1
+    }
+    if high < 16 { file.bytes.push(high * 16) }
+    lexer.at = std.num.min(at + 1, lexer.end)
+    Span { start, len: file.bytes.len() - start }
+}
+
+fn read_literal(mut file: File, mut lexer: Lexer) -> Span {
+    let start = file.bytes.len()
+    let end = lexer.end
+    let at = lexer.at + 1
+    let depth: u64 = 1
+    while at < end {
+        let byte = file.bytes[at]
+        at += 1
+        if byte == '(' { depth += 1 }
+        if byte == ')' {
+            depth -= 1
+            if depth == 0 { break }
+        }
+        if byte != '\\' {
+            file.bytes.push(byte)
+            continue
+        }
+        if at >= end { break }
+        let escaped = file.bytes[at]
+        at += 1
+        if escaped >= '0' && escaped <= '7' {
+            let value = (escaped - '0').to_u64()
+            for _ in 0..2 {
+                if at < end && file.bytes[at] >= '0' && file.bytes[at] <= '7' {
+                    value = value * 8 + (file.bytes[at] - '0').to_u64()
+                    at += 1
+                }
+            }
+            file.bytes.push((value % 256).to_u8())
+        } else if escaped == '\r' {
+            if at < end && file.bytes[at] == '\n' { at += 1 }
+        } else if escaped != '\n' {
+            file.bytes.push(match escaped { 'n' => 10, 'r' => 13, 't' => 9, 'b' => 8, 'f' => 12, _ => escaped })
+        }
+    }
+    lexer.at = at
+    Span { start, len: file.bytes.len() - start }
+}
+
+// The number as an object number, offset or length.
+pub fn whole(node: Node) -> Option<u64> {
+    if node is .Number(value) && value >= 0.0 && value < 9.0e15 && value == value.trunc() { return .Some(value.to_u64()) }
+    .None
+}
+
+pub fn parse(data: [u8]) -> File fails { TextProblem } {
+    let problem = TextProblem { reason: STRUCTURE }
+    let .Some(mark) = std.bytes.rfind(data, "startxref") else { fail problem }
+    let file = File { bytes: data.to_vec() }
+    let end = data.len()
+    let lexer = Lexer { at: mark + 9, end }
+    let .Some(table) = whole(file.next(mut lexer)?) else { fail problem }
+    if table >= end { fail problem }
+    lexer.at = table
+    if !file.is_word(file.next(mut lexer)?, "xref") { fail problem }
+
+    let places: Vec<(u64, u64)> = []
+    while true {
+        let item = file.next(mut lexer)?
+        if item is .None { break }
+        if file.is_word(item, "trailer") {
+            file.trailer = file.next(mut lexer)?
+            break
+        }
+        let .Some(first) = whole(item) else { fail problem }
+        let .Some(count) = whole(file.next(mut lexer)?) else { fail problem }
+        for i in 0..count {
+            let offset = file.next(mut lexer)?
+            let _ = file.next(mut lexer)?
+            let state = file.next(mut lexer)?
+            if !(offset is .Number(_)) || !(state is .Word(_)) { fail problem }
+            if file.is_word(state, "n") {
+                let .Some(place) = whole(offset) else { fail problem }
+                // Quartz lists numbers it reserved but never wrote at offset 0.
+                if place > 0 {
+                    if first + i > MAX_NUMBER { fail problem }
+                    places.push((first + i, place))
+                }
+            }
+        }
+    }
+    places.sort_by { a, b => a.0.cmp(b.0) }
+
+    // Objects follow one another, but Quartz can leave a string open that then runs to the end of the file.
+    // Many of those would use up memory, so stop at a limit.
+    let spent: u64 = 0
+    for i in 0..places.len() {
+        let (number, place) = places[i]
+        if i + 1 < places.len() && places[i + 1].0 == number { continue }
+        if place >= end { fail problem }
+        lexer.at = place
+        if whole(file.next(mut lexer)?) != .Some(number) { fail problem }
+        if file.next(mut lexer)? is .None { fail problem }
+        if !file.is_word(file.next(mut lexer)?, "obj") { fail problem }
+        let head = file.next(mut lexer)?
+        if head is .None { fail problem }
+        let stream = Option<Span>.None
+        if file.is_word(file.next(mut lexer)?, "stream") {
+            let start = lexer.at
+            if start < end && data[start] == '\r' { start += 1 }
+            start += 1
+            if start > end { fail problem }
+            let length = file.get(head, "Length")
+            if length is .Number(value) && value < 0.0 { fail problem }
+            let len = whole(length) ?? end
+            if len > end - start {
+                // PDFKit leaves out the length of fonts it embeds for filled fields.
+                let close = std.bytes.find(data, start, end, "\nendstream")
+                if close == end { fail problem }
+                len = close - start
+            }
+            stream = .Some(Span { start, len })
+            lexer.at = start + len
+        }
+        spent += lexer.at - place
+        if spent > end * 2 + MAX_SPARE { fail problem }
+        file.objects.push(Object { number, head, stream })
+        if file.page == 0 && file.is_name(file.get(head, "Type"), "Page") { file.page = number }
+    }
+    if !(file.get(file.trailer, "Root") is .Ref(_)) || file.page == 0 { fail problem }
+    if file.get(file.trailer, "Root") is .Ref(root) { file.root = root }
+    file
+}
+
+// The bytes of a name, string, word or stream.
+pub fn File.view(file: File, span: Span) -> [u8] { file.bytes.view_of()[span.start..(span.start + span.len)] }
+
+pub fn File.is_name(file: File, node: Node, name: [u8]) -> bool {
+    if node is .Name(span) { std.bytes.eq(file.view(span), name) } else { false }
+}
+
+pub fn File.is_word(file: File, node: Node, word: [u8]) -> bool {
+    if node is .Word(span) { std.bytes.eq(file.view(span), word) } else { false }
+}
+
+// The items of an array. Empty for anything else.
+pub fn File.list(file: File, node: Node) -> [Node] {
+    if node is .Array(span) { file.items.view_of()[span.start..(span.start + span.len)] } else { file.items.view_of()[..0] }
+}
+
+// The entries of a dictionary, sorted by key. Empty for anything else.
+pub fn File.pairs(file: File, node: Node) -> [Entry] {
+    if node is .Dict(span) { file.entries.view_of()[span.start..(span.start + span.len)] } else { file.entries.view_of()[..0] }
+}
+
+// Where `key` is among sorted entries, or where it would go.
+fn place_of(file: File, pairs: [Entry], key: [u8]) -> (u64, bool) {
+    let low: u64 = 0
+    let high = pairs.len()
+    while low < high {
+        let middle = (low + high) / 2
+        match std.bytes.cmp(file.view(pairs[middle].key), key) {
+            .Less => low = middle + 1,
+            .Equal => return (middle, true),
+            .Greater => high = middle,
+        }
+    }
+    (low, false)
+}
+
+pub fn File.get(file: File, dict: Node, key: [u8]) -> Node {
+    let pairs = file.pairs(dict)
+    let (at, found) = place_of(file, pairs, key)
+    if found { pairs[at].value } else { .None }
+}
+
+// Where an object is in `objects`.
+pub fn File.index(file: File, number: u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = file.objects.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if file.objects[middle].number == number { return .Some(middle) }
+        if file.objects[middle].number < number { low = middle + 1 } else { high = middle }
+    }
+    .None
+}
+
+pub fn File.head(file: File, number: u64) -> Node {
+    if file.index(number) is .Some(i) { file.objects[i].head } else { .None }
+}
+
+// Follow a reference one step.
+pub fn File.resolve(file: File, node: Node) -> Node { if node is .Ref(number) { file.head(number) } else { node } }
+
+// Store new text or stream data. `bytes` must not be a view into this same file.
+pub fn File.text(mut file: File, bytes: [u8]) -> Span {
+    let start = file.bytes.len()
+    file.bytes.push_bytes(bytes)
+    Span { start, len: bytes.len() }
+}
+
+pub fn File.array(mut file: File, items: [Node]) -> Node {
+    let start = file.items.len()
+    for item in items { file.items.push(item) }
+    .Array(Span { start, len: items.len() })
+}
+
+// Make a dictionary. This sorts the pairs. When a key repeats, the last one counts.
+pub fn File.dict(mut file: File, mut pairs: Vec<Entry>) -> Node {
+    pairs.sort_by { a, b => std.bytes.cmp(file.view(a.key), file.view(b.key)) }
+    let start = file.entries.len()
+    for i in 0..pairs.len() {
+        if i + 1 < pairs.len() && std.bytes.eq(file.view(pairs[i].key), file.view(pairs[i + 1].key)) { continue }
+        file.entries.push(pairs[i])
+    }
+    .Dict(Span { start, len: file.entries.len() - start })
+}
+
+// A copy of a dictionary with one entry changed, or removed when `value` is `None`. Starts empty for anything
+// that is not a dictionary. Use `dict` to add many entries at once.
+pub fn File.set(mut file: File, dict: Node, key: [u8], value: Node) -> Node {
+    let pairs = file.pairs(dict).to_vec()
+    let (at, found) = place_of(file, pairs, key)
+    let start = file.entries.len()
+    for pair in pairs[..at] { file.entries.push(pair) }
+    if !(value is .None) {
+        let name = if found { pairs[at].key } else { file.text(key) }
+        file.entries.push(Entry { key: name, value })
+    }
+    for pair in pairs[(if found { at + 1 } else { at })..] { file.entries.push(pair) }
+    .Dict(Span { start, len: file.entries.len() - start })
+}
+
+// Replace the head of an object. Traps when there is no such object.
+pub fn File.put(mut file: File, number: u64, head: Node) {
+    let i = file.index(number) ?? file.objects.len()
+    file.objects[i].head = head
+}
+
+// Page object numbers in reading order. Quartz never lists an object twice, and a repeat could go on forever.
+pub fn File.pages(file: File) -> Vec<u64> fails { TextProblem } {
+    let result: Vec<u64> = []
+    let seen = Vec.filled(file.objects.len(), false)
+    let waiting: Vec<Node> = [file.get(file.head(file.root), "Pages")]
+    while waiting.try_pop() is .Some(node) {
+        let .Ref(number) = node else { continue }
+        let .Some(i) = file.index(number) else { continue }
+        if !(file.objects[i].head is .Dict(_)) { continue }
+        if seen[i] { fail TextProblem { reason: STRUCTURE } }
+        seen[i] = true
+        let kids = file.resolve(file.get(file.objects[i].head, "Kids"))
+        if !(kids is .Array(_)) {
+            result.push(number)
+            continue
+        }
+        let list = file.list(kids)
+        for k in 0..list.len() { waiting.push(list[list.len() - 1 - k]) }
+    }
+    result
+}
+
+// The unpacked data of the stream a reference points to.
+pub fn File.decoded(mut file: File, node: Node) -> Span fails { TextProblem } {
+    let missing = TextProblem { reason: "This page has no single content stream." }
+    let packed = TextProblem { reason: "This page uses compression Weaver cannot edit." }
+    let .Ref(number) = node else { fail missing }
+    let .Some(i) = file.index(number) else { fail missing }
+    let .Some(stream) = file.objects[i].stream else { fail missing }
+    let head = file.objects[i].head
+    let filter = file.resolve(file.get(head, "Filter"))
+    if filter is .None { return stream }
+    let list = file.list(filter)
+    let name = if list.len() == 1 { list[0] } else { filter }
+    if !file.is_name(name, "FlateDecode") || !(file.get(head, "DecodeParms") is .None) || stream.len < 3 { fail packed }
+    let data: Vec<u8> = []
+    let options = std.compress.deflate.Options { max_out: MAX_SPARE, size_hint: stream.len * 4 }
+    // Skip the zlib header, and ignore the checksum behind the data.
+    let _ = std.compress.deflate.inflate_consumed_into(file.view(stream)[2..], options, 32768, mut data) catch { _ => fail packed }
+    file.text(data)
+}
+
+// Copy an object and everything it points to from another file. Returns its new number.
+pub fn File.add(mut file: File, number: u64, other: File) -> u64 {
+    let first = if file.objects.len() == 0 { 1 } else { file.objects[file.objects.len() - 1].number + 1 }
+    let numbers = Vec.filled(other.objects.len(), 0u64)
+    // Indexes into `other.objects`. The object at place k gets the number first + k.
+    let waiting: Vec<u64> = []
+    if other.index(number) is .Some(i) {
+        numbers[i] = first
+        waiting.push(i)
+    } else { file.objects.push(Object { number: first, head: .Word(file.text("null")), stream: .None }) }
+    let k: u64 = 0
+    while k < waiting.len() {
+        let object = other.objects[waiting[k]]
+        let head = copy_node(mut file, other, object.head, first, mut numbers, mut waiting)
+        let stream = Option<Span>.None
+        if object.stream is .Some(span) { stream = .Some(file.text(other.view(span))) }
+        file.objects.push(Object { number: first + k, head, stream })
+        k += 1
+    }
+    first
+}
+
+fn copy_node(mut file: File, other: File, node: Node, first: u64, mut numbers: Vec<u64>, mut waiting: Vec<u64>) -> Node {
+    match node {
+        .None => .None,
+        .Number(value) => .Number(value),
+        .Name(span) => .Name(file.text(other.view(span))),
+        .String(span) => .String(file.text(other.view(span))),
+        .Word(span) => .Word(file.text(other.view(span))),
+        .Array(_) => {
+            let items = [copy_node(mut file, other, item, first, mut numbers, mut waiting) for item in other.list(node)]
+            file.array(items)
+        },
+        .Dict(_) => {
+            let pairs: Vec<Entry> = []
+            for pair in other.pairs(node) {
+                let key = file.text(other.view(pair.key))
+                pairs.push(Entry { key, value: copy_node(mut file, other, pair.value, first, mut numbers, mut waiting) })
+            }
+            file.dict(mut pairs)
+        },
+        .Ref(old) => {
+            let .Some(i) = other.index(old) else { return .Word(file.text("null")) }
+            if numbers[i] == 0 {
+                numbers[i] = first + waiting.len()
+                waiting.push(i)
+            }
+            .Ref(numbers[i])
+        },
+    }
+}
+
+// PDF numbers have no exponent form.
+pub fn push_decimal(mut out: std.bytes.Bytes, value: f64) {
+    if value == value.trunc() && value.abs() < 1.0e15 {
+        out.push_i64(value.to_i64())
+        return
+    }
+    let text = ""
+    std.text.push_f64_ties_even(mut text, value, 6)
+    out.push_str(text)
+}
+
+pub fn File.push_node(file: File, mut out: std.bytes.Bytes, node: Node) {
+    match node {
+        .None => out.push_str("null"),
+        .Number(value) => push_decimal(mut out, value),
+        .Name(span) => {
+            out.push_byte('/')
+            for byte in file.view(span) {
+                if byte > 32 && byte < 127 && byte != '#' && KINDS[byte.to_u64()] == 0 { out.push_byte(byte) } else {
+                    out.push_byte('#')
+                    out.push_hex(byte.to_u64(), 2, .Upper)
+                }
+            }
+        },
+        .String(span) => {
+            out.push_byte('<')
+            for byte in file.view(span) { out.push_hex(byte.to_u64(), 2, .Upper) }
+            out.push_byte('>')
+        },
+        .Word(span) => out.push_bytes(file.view(span)),
+        .Array(_) => {
+            out.push_byte('[')
+            let list = file.list(node)
+            for i in 0..list.len() {
+                if i > 0 { out.push_byte(' ') }
+                file.push_node(mut out, list[i])
+            }
+            out.push_byte(']')
+        },
+        .Dict(_) => {
+            out.push_str("<<")
+            let pairs = file.pairs(node)
+            for i in 0..pairs.len() {
+                if i > 0 { out.push_byte(' ') }
+                file.push_node(mut out, .Name(pairs[i].key))
+                out.push_byte(' ')
+                file.push_node(mut out, pairs[i].value)
+            }
+            out.push_str(">>")
+        },
+        .Ref(number) => {
+            out.push_u64(number)
+            out.push_str(" 0 R")
+        },
+    }
+}
+
+// The whole file as bytes. This sets every stream's Length and the trailer's Size.
+pub fn File.data(mut file: File) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(file.bytes.len() + file.objects.len() * 64 + 1024)
+    out.push_str("%PDF-1.7\n")
+    let places: Vec<u64> = []
+    for i in 0..file.objects.len() {
+        let object = file.objects[i]
+        places.push(out.len())
+        let head = object.head
+        if object.stream is .Some(stream) && head is .Dict(_) { head = file.set(head, "Length", .Number(stream.len.to_f64())) }
+        out.push_u64(object.number)
+        out.push_str(" 0 obj\n")
+        file.push_node(mut out, head)
+        if object.stream is .Some(stream) {
+            out.push_str("\nstream\n")
+            out.push_bytes(file.view(stream))
+            out.push_str("\nendstream")
+        }
+        out.push_str("\nendobj\n")
+    }
+    let start = out.len()
+    let size = if file.objects.len() == 0 { 1 } else { file.objects[file.objects.len() - 1].number + 1 }
+    out.push_str("xref\n0 $size\n0000000000 65535 f \n")
+    let next: u64 = 1
+    for i in 0..places.len() {
+        let number = file.objects[i].number
+        while next < number {
+            out.push_str("0000000000 00000 f \n")
+            next += 1
+        }
+        if number == 0 { continue }
+        let digits = std.text.show(places[i])
+        for _ in digits.len()..10 { out.push_byte('0') }
+        out.push_str(digits)
+        out.push_str(" 00000 n \n")
+        next = number + 1
+    }
+    let ending = file.set(file.trailer, "Size", .Number(size.to_f64()))
+    out.push_str("trailer\n")
+    file.push_node(mut out, ending)
+    out.push_str("\nstartxref\n$start\n%%EOF\n")
+    out
+}
+
+pub extern service Heap {
+    fn malloc(size: u64) -> std.ffi.MutPtr<u8> = "malloc"
+    fn memcpy(to: std.ffi.MutPtr<u8>, @ptr from: [u8], size: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+}
+
+// Hand bytes to Swift, which owns them from then on and must free them.
+pub fn give(bytes: [u8], mut count: u64) -> std.ffi.MutPtr<u8> needs { Heap } {
+    count = 0
+    let result = Heap.malloc(bytes.len() + 1)
+    if !result.is_null() {
+        let _ = Heap.memcpy(result, bytes, bytes.len())
+        count = bytes.len()
+    }
+    result
+}
+
+// A file of these objects, numbered from 1. An empty one is listed at offset 0, as reserved but never written.
+priv fn sample(objects: [str], trailer: str) -> str {
+    let text = "%PDF-1.4\n"
+    let table = "xref\n0 ${objects.len() + 1}\n0000000000 65535 f \n"
+    for i in 0..objects.len() {
+        let place = if objects[i].is_empty() { 0 } else { text.len() }
+        let digits = std.text.show(place)
+        for _ in digits.len()..10 { table.push("0") }
+        table.push("$digits 00000 n \n")
+        if place > 0 { text.push("${i + 1} 0 obj\n${objects[i]}\nendobj\n") }
+    }
+    let start = text.len()
+    text.push("${table}trailer\n$trailer\nstartxref\n$start\n%%EOF\n")
+    text
+}
+
+priv const BASIC: [str; 5] = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2>>",
+    "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Font<</F#201 (a\\)b)>> >>", "<</Length 5>>\nstream\nq Q n\nendstream",
+    "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>"]
+
+priv fn refused(data: [u8]) -> bool {
+    try {
+        let _ = parse(data)?
+        false
+    } catch { TextProblem { reason } => reason == STRUCTURE }
+}
+
+// Read one value and write it back.
+priv fn echo(source: str) -> str fails { TextProblem } {
+    let file = File {}
+    let span = file.text(source)
+    let lexer = Lexer { at: 0, end: span.len }
+    let node = file.next(mut lexer)?
+    let out = std.bytes.Bytes.new()
+    file.push_node(mut out, node)
+    out.to_str() ?? "not text"
+}
+
+test "values read and write back in one regular form" {
+    assert echo(" % note\n [1 -2.50 +3 .5 4. true null]")? == "[1 -2.500000 3 0.500000 4 true null]"
+    assert echo("(a(b)c\\)\\\\\\101\\7\\\r\nx\\\ny\\n)")? == "<6128622963295C410778790A>"
+    assert echo("<4 8 6F7>")? == "<486F70>"
+    assert echo("<</B 2/A 1/B[3 0 R]>>")? == "<</A 1 /B [3 0 R]>>"
+    assert echo("/A#20B#2F#zz#4")? == "/A#20B#2F#23zz#234"
+    assert echo("/caf\u{e9}")? == "/caf#C3#A9"
+    assert echo("/caf#E9")? == "/caf#C3#A9"
+    assert echo("-")? == "-"
+    assert echo("1e999")? == "1e999"
+    assert echo("0x10")? == "0x10"
+    assert echo(")")? == ")"
+}
+
+test "unfinished values end with the input" {
+    assert echo("(abc")? == "<616263>"
+    assert echo("(abc\\")? == "<616263>"
+    assert echo("<41")? == "<41>"
+    assert echo("[1 2")? == "[1 2]"
+    assert echo("<</A 1 /B")? == "<</A 1>>"
+    assert echo("")? == "null"
+}
+
+test "impossible references and deep nesting are refused" {
+    assert (try echo("[-1 0 R]")).is_err()
+    assert (try echo("[1.5 0 R]")).is_err()
+    assert (try echo("[1e300 0 R]")).is_err()
+    let deep = ""
+    for _ in 0..256 { deep.push("[") }
+    assert (try echo(deep)).is_ok()
+    deep.push("[")
+    assert (try echo(deep)).is_err()
+}
+
+test "numbers have no exponent and six places" {
+    let out = std.bytes.Bytes.new()
+    for value in [0.0f64, -0.0, 7.0, -12.25, 0.1234565, 1.0e14, 1.0e15, 1.0e-9] {
+        push_decimal(mut out, value)
+        out.push_byte(' ')
+    }
+    assert out.to_str()? == "0 0 7 -12.250000 0.123456 100000000000000 1000000000000000.000000 0.000000 "
+}
+
+test "a file survives a round trip" {
+    let file = parse(sample(BASIC, "<</Size 6/Root 1 0 R>>"))?
+    assert file.root == 1 && file.page == 3 && file.objects.len() == 5
+    let pages = file.pages()?
+    assert pages.len() == 2 && pages[0] == 3 && pages[1] == 5
+    let content = file.decoded(file.get(file.head(3), "Contents"))?
+    assert std.bytes.eq(file.view(content), "q Q n")
+    let first = file.data()
+    let again = parse(first)?
+    let second = again.data()
+    assert std.bytes.eq(first, second)
+    assert std.bytes.find(first, 0, first.len(), "<</F#201 <612962>>>") < first.len()
+}
+
+test "reserved numbers are skipped and missing lengths are found" {
+    let objects: Vec<str> = [BASIC[0].clone(), BASIC[1].clone(), BASIC[2].clone(), "<<>>\nstream\r\nq Q n\nendstream", BASIC[4].clone(), "", "7"]
+    let file = parse(sample(objects, "<</Root 1 0 R>>"))?
+    assert file.objects.len() == 6 && file.index(6) is .None
+    assert whole(file.head(7)) == .Some(7)
+    let content = file.decoded(.Ref(4))?
+    assert std.bytes.eq(file.view(content), "q Q n")
+    let again = parse(file.data())?
+    assert again.objects.len() == 6 && whole(again.get(again.trailer, "Size")) == .Some(8)
+    // A length past the end is as good as none.
+    objects[3] = "<</Length 99999>>\nstream\nq Q n\nendstream"
+    let long = parse(sample(objects, "<</Root 1 0 R>>"))?
+    let found = long.decoded(.Ref(4))?
+    assert found.len == 5
+}
+
+// Quartz itself writes strings with unbalanced parentheses.
+test "a string left open runs to the end and spares other objects" {
+    let file = parse(sample(["<</Type/Catalog/ID (Date_(mm)>>", "<</Type/Page>>"], "<</Root 1 0 R>>"))?
+    assert file.page == 2 && file.objects.len() == 2
+}
+
+test "damaged files are refused" {
+    let good = sample(BASIC, "<</Root 1 0 R>>")
+    assert !refused(good)
+    assert refused("") && refused("startxref") && refused("%PDF-1.4\nstartxref\n0\n%%EOF")
+    assert refused(good.replace("startxref\n", "startxref\n9"))
+    assert refused(good.replace("startxref\n", "startxref\n-"))
+    assert refused(good.replace("trailer", "trailed"))
+    assert refused(good.replace("/Root", "/Boot"))
+    assert refused(good.replace("/Type/Page/", "/Type/Leaf/"))
+    assert refused(good.replace("4 0 obj", "9 0 obj"))
+    assert refused(good.replace("4 0 obj", "4 0 job"))
+    assert refused(good.replace("0 6\n0", "0 7\n0"))
+    assert refused(good.replace("0 6\n0", "0 -6\n0"))
+    assert refused(good.replace("0 6\n0", "9999999 6\n0"))
+    assert refused(sample([BASIC[0], BASIC[2], "<</Length -5>>\nstream\nq Q n\nendstream"], "<</Root 1 0 R>>"))
+    assert refused(sample([BASIC[0], BASIC[2], "<<>>\nstream\nq Q n"], "<</Root 1 0 R>>"))
+}
+
+test "no damage makes reading, copying or writing trap" {
+    let good = std.bytes.of_str(sample(BASIC, "<</Root 1 0 R/ID[<00><FF>]>>"))
+    // A cut file has lost its trailer or its start mark.
+    for cut in 0..(good.len() - 10) { assert !used(good.view_of()[..cut]) }
+    let survived: u64 = 0
+    for at in 0..good.len() {
+        for byte in b"(<[>])/%#9-R \0\xFF" {
+            let bad = good.clone()
+            bad[at] = byte
+            if used(bad) { survived += 1 }
+        }
+    }
+    assert survived > 0 && survived < good.len() * 16
+}
+
+// Whether every step works on this file.
+priv fn used(data: [u8]) -> bool {
+    try {
+        let file = parse(data)?
+        let _ = file.data()
+        let other = File {}
+        for i in 0..file.objects.len() { let _ = other.add(file.objects[i].number, file) }
+        let _ = other.data()
+        let _ = file.pages()?
+        let _ = file.decoded(.Ref(4))?
+        true
+    } catch { TextProblem { .. } => false }
+}
+
+test "a page tree that repeats is refused" {
+    let loop_back = parse(sample(["<</Pages 2 0 R>>", "<</Kids[3 0 R 2 0 R]>>", "<</Type/Page>>"], "<</Root 1 0 R>>"))?
+    assert (try loop_back.pages()).is_err()
+    let twice = parse(sample(["<</Pages 2 0 R>>", "<</Kids[3 0 R 3 0 R]>>", "<</Type/Page>>"], "<</Root 1 0 R>>"))?
+    assert (try twice.pages()).is_err()
+    let shared = parse(sample(["<</Pages 2 0 R>>", "<</Kids 4 0 R>>", "<</Type/Page>>", "[3 0 R 9 0 R 5]"], "<</Root 1 0 R>>"))?
+    assert shared.pages()?.len() == 1
+}
+
+test "dictionaries change by value" {
+    let file = parse(sample(BASIC, "<</Root 1 0 R>>"))?
+    let before = file.head(3)
+    let page = file.set(before, "Rotate", .Number(90.0))
+    page = file.set(page, "Contents", .None)
+    page = file.set(page, "Type", .Name(file.text("Leaf")))
+    page = file.set(page, "Missing", .None)
+    assert whole(file.get(page, "Rotate")) == .Some(90) && file.get(page, "Contents") is .None
+    assert file.is_name(file.get(page, "Type"), "Leaf") && file.pairs(page).len() == 4
+    assert file.is_name(file.get(before, "Type"), "Page") && file.get(before, "Contents") is .Ref(4)
+    file.put(3, page)
+    let normal = file.set(.None, "N", file.array([.Ref(4), .Number(1.0)]))
+    file.put(5, file.set(file.head(5), "AP", normal))
+    let i = file.index(4) ?? 99
+    file.objects[i].stream = .Some(file.text("n"))
+    let again = parse(file.data())?
+    assert file.is_name(file.get(file.head(3), "Type"), "Leaf")
+    assert again.list(again.get(again.get(again.head(5), "AP"), "N")).len() == 2
+    let content = again.decoded(.Ref(4))?
+    assert std.bytes.eq(again.view(content), "n")
+}
+
+test "only plain deflate streams are unpacked" {
+    let packed = std.compress.deflate.deflate_zlib("BT (hello hello hello) Tj ET")
+    let file = parse(sample(BASIC, "<</Root 1 0 R>>"))?
+    let head = file.set(.None, "Filter", .Name(file.text("FlateDecode")))
+    file.objects[3] = Object { number: 4, head, stream: .Some(file.text(packed)) }
+    let text = file.decoded(.Ref(4))?
+    assert std.bytes.eq(file.view(text), "BT (hello hello hello) Tj ET")
+    let chain = file.array([.Name(file.text("FlateDecode"))])
+    file.put(4, file.set(head, "Filter", chain))
+    assert (try file.decoded(.Ref(4))).is_ok()
+    file.put(4, file.set(head, "DecodeParms", .Number(1.0)))
+    assert (try file.decoded(.Ref(4))) == .Err(TextProblem { reason: "This page uses compression Weaver cannot edit." })
+    file.put(4, file.set(head, "Filter", .Name(file.text("LZWDecode"))))
+    assert (try file.decoded(.Ref(4))).is_err()
+    file.objects[3] = Object { number: 4, head, stream: .Some(file.text(packed.view_of()[..12])) }
+    assert (try file.decoded(.Ref(4))).is_err()
+    assert (try file.decoded(.Ref(3))) == .Err(TextProblem { reason: "This page has no single content stream." })
+    assert (try file.decoded(.None)).is_err() && (try file.decoded(.Ref(77))).is_err()
+}
+
+test "copied objects keep their links and get new numbers" {
+    let file = parse(sample(BASIC, "<</Root 1 0 R>>"))?
+    let other = parse(sample(["<</Type/Page/Self 1 0 R/Two[3 0 R 3 0 R 9 0 R]>>", "(unused)", "<</Back 1 0 R/Length 2>>\nstream\nhi\nendstream"], "<</Root 1 0 R>>"))?
+    assert file.add(1, other) == 6 && file.objects.len() == 7
+    assert file.get(file.head(6), "Self") is .Ref(6)
+    let two = file.list(file.get(file.head(6), "Two"))
+    assert two[0] is .Ref(7) && two[1] is .Ref(7) && file.is_word(two[2], "null")
+    assert file.get(file.head(7), "Back") is .Ref(6)
+    let data = file.decoded(.Ref(7))?
+    assert std.bytes.eq(file.view(data), "hi")
+    assert file.add(77, other) == 8 && file.is_word(file.head(8), "null")
+    assert parse(file.data())?.objects.len() == 8
+}
+
+test "bytes reach Swift with their count" {
+    provide { Heap } {
+        let count: u64 = 9
+        assert !give("abc", mut count).is_null() && count == 3
+        assert !give("", mut count).is_null() && count == 0
+    }
+}
