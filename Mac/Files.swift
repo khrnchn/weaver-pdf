@@ -51,7 +51,7 @@ extension Reader {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = freeName((name as NSString).deletingPathExtension + " - Part", in: panel.directoryURL, parts: count)
-        panel.message = "Creates \(count) new files, numbered from 1."
+        panel.message = "Creates \(count) new files, numbered from 1." + losses(in: nil)
         if needsPassword { panel.message += "\nThey will open without a password." }
         panel.prompt = "Split"
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -98,6 +98,7 @@ extension Reader {
         panel.nameFieldStringValue = freeName((name as NSString).deletingPathExtension + " - " + suffix, in: panel.directoryURL)
         panel.message = output.summary + "\n" + note
         if !missing.isEmpty { panel.message += "\nRequired and still empty: " + missing.joined(separator: ", ") + "." }
+        panel.message += losses(in: output.data)
         // A file that needed a password should not lose it unnoticed.
         let lock = PasswordBox(on: needsPassword, width: accessory?.frame.width ?? 460)
         let extras = NSStackView(views: [accessory, lock].compactMap { $0 })
