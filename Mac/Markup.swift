@@ -1,86 +1,105 @@
 import PDFKit
 
-// Store geometry in PDF page coordinates so edits follow the source page through reordering.
-enum Markup {
-    case highlight(CGRect)
-    case note(CGRect, String)
-    case signature(CGRect, [[CGPoint]])
+// Geometry is in PDF page coordinates, so marks follow their source page through reordering.
+struct Markup: Equatable {
+    enum Kind: String { case highlight, underline, strikeout, note, text, pen, box, signature }
+    static let textInset: CGFloat = 2
 
-    func annotation() -> PDFAnnotation {
-        switch self {
-        case let .highlight(rect):
-            let annotation = PDFAnnotation(bounds: rect, forType: .highlight, withProperties: nil)
-            annotation.color = NSColor.systemYellow.withAlphaComponent(0.5)
-            annotation.quadrilateralPoints = [
-                CGPoint(x: 0, y: rect.height), CGPoint(x: rect.width, y: rect.height),
-                .zero, CGPoint(x: rect.width, y: 0)
-            ].map { NSValue(point: $0) }
-            return annotation
-        case let .note(rect, text):
-            let annotation = PDFAnnotation(bounds: rect, forType: .text, withProperties: nil)
-            annotation.contents = text
-            annotation.iconType = .note
-            annotation.color = .systemYellow
-            return annotation
-        case let .signature(rect, strokes):
-            let annotation = PDFAnnotation(bounds: rect, forType: .ink, withProperties: nil)
-            annotation.color = NSColor(srgbRed: 0.08, green: 0.12, blue: 0.24, alpha: 1)
+    var id = UUID()
+    var kind: Kind
+    var rect: CGRect
+    var color: NSColor
+    var size: CGFloat = 0          // Font size for text, line width for pen and box.
+    var text = ""
+    var font = "Helvetica"
+    var fill: NSColor?             // Set when a text box covers existing text.
+    var turn = 0                   // Page rotation when the text was added.
+    var lines = [CGRect]()         // One per highlighted, underlined or struck line.
+    var strokes = [[CGPoint]]()    // Normalized to rect, so resizing scales the ink.
+
+    var resizable: Bool { [.text, .pen, .box, .signature].contains(kind) }
+    var title: String {
+        switch kind {
+        case .text: return fill == nil ? "Text box" : "Edited text"
+        case .pen: return "Drawing"
+        case .box: return "Rectangle"
+        default: return kind.rawValue.capitalized
+        }
+    }
+
+    func attributes(scale: CGFloat = 1) -> [NSAttributedString.Key: Any] {
+        [.font: NSFont(name: font, size: size * scale) ?? .systemFont(ofSize: size * scale), .foregroundColor: color]
+    }
+
+    func textSize(width: CGFloat) -> CGSize {
+        let sample = text.isEmpty || text.hasSuffix("\n") ? text + " " : text
+        let bounds = NSAttributedString(string: sample, attributes: attributes()).boundingRect(
+            with: CGSize(width: max(1, width - Self.textInset * 2), height: 100_000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading])
+        return CGSize(width: ceil(bounds.width) + Self.textInset * 2 + 1, height: ceil(bounds.height) + Self.textInset * 2)
+    }
+
+    func annotation() -> MarkAnnotation {
+        let types: [Kind: PDFAnnotationSubtype] = [.highlight: .highlight, .underline: .underline, .strikeout: .strikeOut,
+                                                   .note: .text, .text: .freeText, .pen: .ink, .signature: .ink, .box: .square]
+        let result = MarkAnnotation(bounds: rect, forType: types[kind]!, withProperties: nil)
+        result.mark = self
+        result.color = color
+        switch kind {
+        case .highlight, .underline, .strikeout:
+            if kind == .highlight { result.color = color.withAlphaComponent(0.45) }
+            result.quadrilateralPoints = lines.flatMap { line -> [NSValue] in
+                let r = line.offsetBy(dx: -rect.minX, dy: -rect.minY)
+                return [CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY),
+                        CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY)].map { NSValue(point: $0) }
+            }
+        case .note:
+            result.contents = text
+            result.iconType = .note
+        case .text:
+            result.contents = text
+            result.font = attributes()[.font] as? NSFont
+            result.fontColor = color
+            result.color = fill ?? .clear
+        case .pen, .signature, .box:
             let border = PDFBorder()
-            border.lineWidth = 1.6
-            annotation.border = border
+            border.lineWidth = size
+            result.border = border
             for stroke in strokes where stroke.count > 1 {
                 let path = NSBezierPath()
-                path.move(to: stroke[0])
-                for point in stroke.dropFirst() { path.line(to: point) }
-                annotation.add(path)
+                for (i, p) in stroke.enumerated() {
+                    let point = CGPoint(x: p.x * rect.width, y: p.y * rect.height)
+                    if i == 0 { path.move(to: point) } else { path.line(to: point) }
+                }
+                result.add(path)
             }
-            return annotation
         }
+        return result
     }
 }
 
-enum Placement {
-    case note(String)
-    case signature([[CGPoint]])
+final class MarkAnnotation: PDFAnnotation {
+    var mark: Markup?
 
-    var prompt: String {
-        switch self {
-        case .note: return "Click to place note  ·  Return to center"
-        case .signature: return "Click to place signature  ·  Return to center"
+    // PDFKit stores this drawing in the exported file, so rotated and covering text survives in other readers.
+    override func draw(with box: PDFDisplayBox, in context: CGContext) {
+        guard let mark, mark.kind == .text else { super.draw(with: box, in: context); return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        context.saveGState()
+        if let fill = mark.fill {
+            context.setFillColor(fill.cgColor)
+            context.fill(bounds)
         }
-    }
-
-    func markup(at point: CGPoint, on page: PDFPage) -> Markup {
-        let box = page.bounds(for: .cropBox)
-        let rotation = (page.rotation % 360 + 360) % 360
-        let sideways = rotation == 90 || rotation == 270
-        let width: CGFloat
-        let height: CGFloat
-        switch self {
-        case .note: width = 24; height = 24
-        case .signature: width = sideways ? 54 : 162; height = sideways ? 162 : 54
-        }
-        let w = min(width, box.width)
-        let h = min(height, box.height)
-        let rect = CGRect(x: min(max(box.minX, point.x - w / 2), box.maxX - w),
-                          y: min(max(box.minY, point.y - h / 2), box.maxY - h), width: w, height: h)
-        switch self {
-        case let .note(text): return .note(rect, text)
-        case let .signature(strokes):
-            let paths = strokes.map { stroke in
-                stroke.map { sample -> CGPoint in
-                    let x = sample.x
-                    let y = sample.y
-                    switch rotation {
-                    case 90: return CGPoint(x: (1 - y) * w, y: x * h)
-                    case 180: return CGPoint(x: (1 - x) * w, y: (1 - y) * h)
-                    case 270: return CGPoint(x: y * w, y: (1 - x) * h)
-                    default: return CGPoint(x: x * w, y: y * h)
-                    }
-                }
-            }
-            return .signature(rect, paths)
-        }
+        context.translateBy(x: bounds.midX, y: bounds.midY)
+        context.rotate(by: CGFloat(mark.turn) * .pi / 180)
+        let size = mark.turn % 180 == 0 ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
+        (mark.text as NSString).draw(
+            with: CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
+                .insetBy(dx: Markup.textInset, dy: Markup.textInset),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: mark.attributes())
+        context.restoreGState()
+        NSGraphicsContext.restoreGraphicsState()
     }
 }
 
@@ -125,87 +144,5 @@ final class SignaturePad: NSView {
         strokes = []
         confirm?.isEnabled = false
         needsDisplay = true
-    }
-}
-
-extension Reader {
-    func markupItems(_ menu: NSMenu) {
-        add(menu, "Highlight Selection", #selector(highlight), "h", [.command, .shift])
-        add(menu, "Add Note…", #selector(note), "n", [.command, .shift])
-        add(menu, "Draw Signature…", #selector(sign))
-    }
-
-    @objc func markupMenu() {
-        let menu = NSMenu()
-        markupItems(menu)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 31), in: buttons[#selector(markupMenu)])
-    }
-
-    @objc func highlight() {
-        guard let doc = view.document, let lines = view.currentSelection?.selectionsByLine() else { return }
-        var next = plan
-        var changed = false
-        for line in lines {
-            for page in line.pages {
-                let row = doc.index(for: page)
-                let rect = line.bounds(for: page).intersection(page.bounds(for: .cropBox))
-                guard plan.pages.indices.contains(row), !rect.isEmpty else { continue }
-                next.marks[plan.pages[row] / 4, default: []].append(.highlight(rect))
-                changed = true
-            }
-        }
-        if changed { next.selection = index; commit(next) }
-    }
-
-    @objc func note() {
-        let alert = NSAlert()
-        alert.messageText = "Add a note"
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 310, height: 26))
-        field.placeholderString = "Note text"
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Place Note")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        beginPlacement(.note(text))
-    }
-
-    @objc func sign() {
-        let alert = NSAlert()
-        alert.messageText = "Draw your signature"
-        alert.informativeText = "Draw in the box, then choose a spot on the page. This adds an ink annotation."
-        let pad = SignaturePad(frame: NSRect(x: 0, y: 30, width: 360, height: 120))
-        pad.setAccessibilityLabel("Signature drawing area")
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 150))
-        let clear = NSButton(title: "Clear", target: pad, action: #selector(SignaturePad.clear))
-        clear.sizeToFit()
-        box.addSubview(pad)
-        box.addSubview(clear)
-        alert.accessoryView = box
-        pad.confirm = alert.addButton(withTitle: "Place Signature")
-        pad.confirm?.isEnabled = false
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        beginPlacement(.signature(pad.strokes))
-    }
-
-    func beginPlacement(_ value: Placement) {
-        closeFind()
-        placement = value
-        prompt.stringValue = value.prompt
-        window.makeFirstResponder(view)
-        refresh()
-    }
-
-    func place(on page: PDFPage, at point: CGPoint) {
-        guard let placement, let doc = view.document else { return }
-        let row = doc.index(for: page)
-        guard plan.pages.indices.contains(row) else { return }
-        var next = plan
-        next.selection = row
-        next.marks[plan.pages[row] / 4, default: []].append(placement.markup(at: point, on: page))
-        commit(next)
     }
 }

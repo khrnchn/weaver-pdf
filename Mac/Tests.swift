@@ -22,6 +22,24 @@ extension Reader {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
     }
 
+    func capture(_ file: String) {
+        guard ProcessInfo.processInfo.environment["WEAVER_CAPTURE"] != nil else { return }
+        settle(0.3)
+        window.displayIfNeeded()
+        // PDFKit draws annotations in layers that cacheDisplay skips, so prefer a real window capture.
+        let shot = Process()
+        shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        shot.arguments = ["-x", "-o", "-l", String(window.windowNumber), ".build/\(file).png"]
+        try? FileManager.default.removeItem(atPath: ".build/\(file).png")
+        if (try? shot.run()) != nil {
+            shot.waitUntilExit()
+            if shot.terminationStatus == 0, FileManager.default.fileExists(atPath: ".build/\(file).png") { return }
+        }
+        let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds)!
+        root.cacheDisplay(in: root.bounds, to: rep)
+        try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/\(file).png"))
+    }
+
     func checkSearch(_ query: String, count: Int) {
         resetSearch()
         search.stringValue = query
@@ -61,22 +79,27 @@ extension Reader {
                     root.layoutSubtreeIfNeeded()
                     precondition(root.bounds.contains(welcome.frame) || loaded)
                     if loaded {
-                        precondition(view.bounds.width >= 370 && !bar.isHidden)
-                        for row in [bar, findBar] {
-                            let visible = row.subviews.filter { !$0.isHidden }
-                            for (i, item) in visible.enumerated() {
-                                precondition(row.bounds.contains(item.frame))
-                                precondition(!visible.prefix(i).contains { $0.frame.intersects(item.frame) })
+                        precondition(view.bounds.width >= 370 && !ribbon.isHidden)
+                        for next in Tab.allCases {
+                            pickTab(tabs[next.rawValue])
+                            root.layoutSubtreeIfNeeded()
+                            for row in [header, ribbon, status, findBar] {
+                                let visible = row.subviews.filter { !$0.isHidden }
+                                for (i, item) in visible.enumerated() {
+                                    check(row.bounds.contains(item.frame), "\(item.toolTip ?? item.className) is clipped at \(width)")
+                                    check(!visible.prefix(i).contains { $0.frame.intersects(item.frame) },
+                                          "\(item.toolTip ?? item.className) overlaps at \(width)")
+                                }
                             }
+                            let shown = next.tools.compactMap { $0 }.filter { !buttons[$0]!.isHidden }
+                            check(shown + overflow == next.tools.compactMap { $0 }, "\(next.title) lost a tool at \(width)")
+                            if width == 1040 && next != .home { capture("tab-\(next.title)-\(mode.rawValue)") }
                         }
+                        pickTab(tabs[0])
+                        root.layoutSubtreeIfNeeded()
                     }
-                    if [500, 1040].contains(width), ProcessInfo.processInfo.environment["WEAVER_CAPTURE"] != nil {
-                        settle(0.3)
-                        window.displayIfNeeded()
-                        let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds)!
-                        root.cacheDisplay(in: root.bounds, to: rep)
-                        let url = URL(fileURLWithPath: ".build/\(loaded)-\(mode.rawValue)-\(width).png")
-                        try! rep.representation(using: .png, properties: [:])!.write(to: url)
+                    if [500, 1040].contains(width) {
+                        capture("\(loaded)-\(mode.rawValue)-\(width)")
                     }
                 }
             }
@@ -123,10 +146,10 @@ extension Reader {
         precondition(plan.pages == [1,4,12,8,16])
         rail.table.selectRowIndexes(IndexSet([0,2,4]), byExtendingSelection: false)
         let extracted = plan.extracting(rail.selection)!.render(source!)!
-        let check = PDFDocument(data: extracted.dataRepresentation()!)!
-        precondition(check.pageCount == 3 && check.page(at: 0)?.rotation == 90)
-        precondition(check.page(at: 1)?.string?.contains("Fourth") == true)
-        precondition(check.page(at: 2)?.string?.contains("Fifth") == true)
+        let saved = PDFDocument(data: extracted.dataRepresentation()!)!
+        precondition(saved.pageCount == 3 && saved.page(at: 0)?.rotation == 90)
+        precondition(saved.page(at: 1)?.string?.contains("Fourth") == true)
+        precondition(saved.page(at: 2)?.string?.contains("Fifth") == true)
         precondition(source!.pageCount == 3 && extra.pageCount == 2)
         precondition(source!.page(at: 0)!.rotation == 0 && plan.extracting(IndexSet(integer: 8)) == nil)
         print("PASS: combined history, ordered selection, extraction, reopen and source isolation")
@@ -134,12 +157,15 @@ extension Reader {
         let selection = view.document!.findString("Weaver", withOptions: []).first!
         view.setCurrentSelection(selection, animate: false)
         highlight()
-        beginPlacement(.note("Review this"))
-        place(on: view.document!.page(at: 0)!, at: CGPoint(x: 425, y: 580))
+        note()
+        press(CGPoint(x: 425, y: 580))
+        view.field!.string = "Review this"
+        view.finishEditing()
         let stroke = [CGPoint(x: 0.1, y: 0.3), CGPoint(x: 0.25, y: 0.8), CGPoint(x: 0.5, y: 0.1),
                       CGPoint(x: 0.7, y: 0.6), CGPoint(x: 0.9, y: 0.4)]
-        beginPlacement(.signature([stroke]))
-        place(on: view.document!.page(at: 0)!, at: CGPoint(x: 180, y: 420))
+        signature = [stroke]
+        use(.sign)
+        press(CGPoint(x: 180, y: 420))
         undo()
         precondition(view.document!.page(at: 0)!.annotations.filter { $0.type != "Popup" }.count == 2)
         redo()
@@ -148,15 +174,392 @@ extension Reader {
         let bytes = marked.dataRepresentation()!
         let reopened = PDFDocument(data: bytes)!
         let annotations = reopened.page(at: 0)!.annotations.filter { $0.type != "Popup" }
-        precondition(annotations.count == 3 && annotations.contains { $0.contents == "Review this" })
+        check(annotations.count == 3 && annotations.contains { $0.contents == "Review this" },
+              "extracted markup is \(annotations.map { ($0.type ?? "", $0.contents ?? "") }), marks \(plan.marks)")
         precondition(annotations.contains { $0.type == "Ink" } && annotations.contains { $0.type == "Highlight" })
         precondition(source!.page(at: 0)!.annotations.isEmpty)
         if ProcessInfo.processInfo.environment["WEAVER_CAPTURE"] != nil {
             try! bytes.write(to: URL(fileURLWithPath: ".build/Weaver-Markup-Check.pdf"))
         }
         print("PASS: highlight, note, ink, history, reorder and extracted markup round trip")
+        zoomTest()
+        editingTest()
+        organizeTest()
+        selectionTest()
+        shortPageTest()
+        focusTest()
         print("PASS: window layout, appearance modes, rotate, undo and redo")
     }
+}
+
+// Stands in for a live drag session, which needs a real mouse.
+final class Drag: NSObject, NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+    let draggingSource: Any?
+    init(_ board: NSPasteboard, from source: Any?) { draggingPasteboard = board; draggingSource = source }
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { .move }
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+}
+
+extension Reader {
+    // Several short pages fit on screen at once, so PDFKit cannot scroll each one to the top.
+    func shortPageTest() {
+        let strips = PDFDocument()
+        for _ in 0..<6 {
+            let page = PDFPage()
+            page.setBounds(CGRect(x: 0, y: 0, width: 600, height: 90), for: .mediaBox)
+            page.setBounds(CGRect(x: 0, y: 0, width: 600, height: 90), for: .cropBox)
+            strips.insert(page, at: strips.pageCount)
+        }
+        load(strips, URL(fileURLWithPath: "Strips.pdf"))
+        settle(0.2)
+        var visited = [index]
+        for _ in 0..<5 { nextPage(); settle(); visited.append(index) }
+        check(visited == [0,1,2,3,4,5], "next page visited \(visited)")
+        firstPage()
+        settle()
+        rail.table.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
+        settle()
+        check(index == 4 && rail.selection == IndexSet(integer: 4), "thumbnail 5 chose page \(index + 1)")
+        rotate()
+        settle()
+        check(plan.pages == [0,4,8,12,17,20] && index == 4, "rotated \(plan.pages), now on \(index + 1)")
+        print("PASS: navigation and edits target the chosen page when several pages are visible")
+    }
+
+    func organizeTest() {
+        load(samplePDF(["A", "B", "C", "D"]), URL(fileURLWithPath: "Order.pdf"))
+        move(IndexSet([0, 2]), to: 4)
+        settle()
+        check(plan.pages == [4,12,0,8], "moved pages to \(plan.pages)")
+        check(rail.selection == IndexSet([2,3]), "moved selection is \(Array(rail.selection))")
+        check(view.document?.page(at: 2)?.string?.contains("A") == true, "page A did not move")
+        undo()
+        check(plan.pages == [0,4,8,12] && !window.isDocumentEdited, "undo did not restore the order")
+        let steps = history.count
+        move(IndexSet(integer: 1), to: 2)
+        check(history.count == steps && !window.isDocumentEdited, "a drop in place changed history")
+        let writer = rail.tableView(rail.table, pasteboardWriterForRow: 2) as? NSPasteboardItem
+        check(writer?.string(forType: Rail.pageType) == "2", "thumbnails cannot be dragged")
+        let board = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.writeObjects([2, 3].map { rail.tableView(rail.table, pasteboardWriterForRow: $0)! })
+        let drag = Drag(board, from: rail.table)
+        check(rail.tableView(rail.table, validateDrop: drag, proposedRow: 0, proposedDropOperation: .on) == .move
+              && rail.tableView(rail.table, acceptDrop: drag, row: 0, dropOperation: .above), "drop was refused")
+        settle()
+        check(plan.pages == [8,12,0,4] && rail.selection == IndexSet([0,1]), "dropped pages to \(plan.pages)")
+        check(rail.tableView(rail.table, validateDrop: Drag(board, from: nil), proposedRow: 0,
+                             proposedDropOperation: .above) == [], "accepted pages from another source")
+        window.makeFirstResponder(rail.table)
+        settle()
+        capture("rail-focus")
+        let cell = rail.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as! ThumbnailCell
+        check(cell.focused, "a focused rail looks unfocused")
+        window.makeFirstResponder(view)
+        check(!cell.focused, "the rail kept its focus tint")
+        undo()
+        for title in ["About Weaver", "Hide Weaver", "Minimize", "Enter Full Screen", "Split Before Selected Pages…"] {
+            check(NSApp.mainMenu!.items.contains { $0.submenu?.item(withTitle: title) != nil }, "missing menu \(title)")
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try! samplePDF(["From Finder"]).dataRepresentation()!.write(to: url)
+        application(NSApp, open: [url])
+        check(name == url.lastPathComponent, "Finder open was ignored")
+        print("PASS: multi-page move, drag source, standard menus and Finder open")
+    }
+
+    // Mouse input in page coordinates. PDFView pulls drags off the event queue itself, so queue them first.
+    func pull(_ start: CGPoint, _ end: CGPoint, row: Int = 0, clicks: Int = 1) {
+        func event(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+            let place = view.convert(view.convert(point, from: view.document!.page(at: row)!), to: nil)
+            return NSEvent.mouseEvent(with: type, location: place, modifierFlags: [],
+                                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                      context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+        }
+        let down = event(.leftMouseDown, start)
+        if start != end {
+            NSApp.postEvent(event(.leftMouseDragged, CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)), atStart: false)
+            NSApp.postEvent(event(.leftMouseDragged, end), atStart: false)
+        }
+        NSApp.postEvent(event(.leftMouseUp, end), atStart: false)
+        view.mouseDown(with: down)
+        while let next = NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: nil, inMode: .default, dequeue: true) {
+            if next.type == .leftMouseUp { view.mouseUp(with: next) } else { view.mouseDragged(with: next) }
+        }
+    }
+    func press(_ point: CGPoint, row: Int = 0, clicks: Int = 1) { pull(point, point, row: row, clicks: clicks) }
+    var middle: (row: Int, point: CGPoint) {
+        let p = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let page = view.page(for: p, nearest: true)!
+        return (view.document!.index(for: page), view.convert(p, to: page))
+    }
+    func same(_ a: (row: Int, point: CGPoint), _ b: (row: Int, point: CGPoint)) -> Bool {
+        a.row == b.row && hypot(a.point.x - b.point.x, a.point.y - b.point.y) < 3
+    }
+
+    func zoomTest() {
+        window.setContentSize(NSSize(width: 1040, height: 700))
+        load(samplePDF(["One", "Two", "Three", "Four"]), URL(fileURLWithPath: "Zoom.pdf"))
+        navigate(2)
+        settle()
+        fit()
+        settle()
+        let page = view.document!.page(at: 2)!
+        let shown = view.convert(page.bounds(for: .cropBox), from: page)
+        check(view.bounds.insetBy(dx: -1, dy: -1).contains(shown) && index == 2, "Fit Page shows \(shown) in \(view.bounds)")
+        window.setContentSize(NSSize(width: 900, height: 560))
+        root.layoutSubtreeIfNeeded()
+        settle()
+        let resized = view.convert(page.bounds(for: .cropBox), from: page)
+        check(view.bounds.insetBy(dx: -1, dy: -1).contains(resized), "Fit Page was lost on resize: \(resized)")
+        zoom(to: 2)
+        settle()
+        let start = middle
+        for modifiers in [NSEvent.ModifierFlags.command, [.command, .shift]] {
+            let before = view.scaleFactor
+            let typed = modifiers.contains(.shift) ? "+" : "="
+            check(NSApp.mainMenu!.performKeyEquivalent(with: key(typed, code: 24, modifiers: modifiers)), "no shortcut for \(typed)")
+            settle()
+            check(view.scaleFactor > before, "⌘\(typed) did not zoom in")
+        }
+        check(same(start, middle), "zooming in drifted from \(start) to \(middle)")
+        zoom(to: 1.5)
+        settle()
+        check(same(start, middle), "zooming out drifted from \(start) to \(middle)")
+        let corner = NSPoint(x: 500, y: 100)
+        let held = view.convert(corner, to: page)
+        zoom(to: 3, at: corner)
+        settle()
+        let now = view.convert(corner, to: page)
+        check(hypot(held.x - now.x, held.y - now.y) < 3, "zooming at the pointer moved it from \(held) to \(now)")
+        let place = middle
+        var marked = newMark(.box, rect: CGRect(x: 100, y: 100, width: 50, height: 50))
+        marked.size = 3
+        insert(marked, row: 2)
+        settle()
+        check(same(place, middle) && view.scaleFactor == 3, "adding a mark moved the page to \(middle)")
+        rotate()
+        settle()
+        check(view.scaleFactor == 3 && index == 2, "rotating reset zoom to \(view.scaleFactor), page \(index + 1)")
+        for _ in 0..<30 { smaller() }
+        check(view.scaleFactor == Self.minScale && !available(#selector(smaller)), "zoom out stops at \(view.scaleFactor)")
+        fitWidth()
+        undo()
+        undo()
+        print("PASS: zoom keeps its place, fit modes survive resizing, and edits keep zoom")
+    }
+
+    func editingTest() {
+        window.setContentSize(NSSize(width: 1040, height: 700))
+        load(samplePDF(["Original heading", "Second"]), URL(fileURLWithPath: "Edit.pdf"))
+        fit()
+        settle()
+        note()
+        press(CGPoint(x: 400, y: 500))
+        check(view.field != nil, "clicking with the note tool opened no editor")
+        view.field!.string = "Move me"
+        view.finishEditing()
+        check(tool == .select && view.picked != nil, "a new note is not ready to move")
+        pull(CGPoint(x: 400, y: 500), CGPoint(x: 200, y: 300))
+        var box = view.annotation(for: view.picked!)!.bounds
+        check(abs(box.midX - 200) < 2 && abs(box.midY - 300) < 2, "note was dragged to \(box)")
+        check(history.count == 2, "one drag took \(history.count - 1) undo steps")
+        undo()
+        box = view.document!.page(at: 0)!.annotations.first { $0 is MarkAnnotation }!.bounds
+        check(abs(box.midX - 400) < 2, "undo left the note at \(box)")
+        redo()
+        view.picked = nil
+        press(CGPoint(x: 200, y: 300))
+        view.keyDown(with: key("", code: 124, modifiers: [.shift]))
+        box = view.annotation(for: view.picked!)!.bounds
+        check(abs(box.midX - 210) < 2, "arrow keys moved the note to \(box)")
+        press(CGPoint(x: 210, y: 300), clicks: 2)
+        check(view.field?.string == "Move me", "double-click did not reopen the note")
+        view.field!.string = "Moved"
+        view.finishEditing()
+        check(plan.marks[0]!.first!.text == "Moved", "note edit was lost")
+
+        textTool()
+        press(CGPoint(x: 80, y: 400))
+        view.field!.insertText("Hello from a text box", replacementRange: NSRange(location: NSNotFound, length: 0))
+        largerSize()
+        pickColor(swatches[1])
+        settle(0.3)
+        capture("typing")
+        view.finishEditing()
+        var text = plan.marks[0]!.last!
+        check(text.text == "Hello from a text box" && text.size == 15 && text.color == Self.palette[1], "text box saved \(text)")
+        check(text.rect.width >= text.textSize(width: 10_000).width - 1, "text box is too narrow: \(text.rect)")
+        settle()
+        root.layoutSubtreeIfNeeded()
+        check(!styleBar.isHidden && styleBar.frame.maxY < status.frame.minY, "style bar is missing")
+        capture("picked")
+        // Drag the lower right handle left so the text has to wrap.
+        let frame = view.convert(text.rect, from: view.document!.page(at: 0)!).insetBy(dx: -3, dy: -3)
+        let handle = view.convert(NSPoint(x: frame.maxX, y: frame.minY), to: view.document!.page(at: 0)!)
+        pull(handle, CGPoint(x: handle.x - 70, y: handle.y))
+        let wrapped = plan.marks[0]!.last!
+        check(wrapped.rect.width < text.rect.width - 50 && wrapped.rect.height > text.rect.height + 8, "resize gave \(wrapped.rect)")
+
+        editTool()
+        press(CGPoint(x: 90, y: 580))
+        check(view.field?.string == "Original heading", "Edit Text opened \(view.field?.string ?? "nothing")")
+        view.finishEditing()
+        check(plan.marks[0]!.count == 2, "leaving a line unchanged still covered it")
+        press(CGPoint(x: 90, y: 580))
+        view.field!.selectAll(nil)
+        view.field!.insertText("Rewritten heading", replacementRange: view.field!.selectedRange())
+        view.finishEditing()
+        text = plan.marks[0]!.last!
+        check(text.text == "Rewritten heading" && text.size == 26 && text.fill != nil, "retyped line saved \(text)")
+        view.picked = Pick(row: 0, target: .mark(text.id))
+        let family = NSMenuItem(title: "Georgia", action: nil, keyEquivalent: "")
+        let bold = NSMenuItem(title: "Bold", action: nil, keyEquivalent: "")
+        bold.tag = Int(NSFontTraitMask.boldFontMask.rawValue)
+        pickFamily(family)
+        toggleTrait(bold)
+        check(plan.marks[0]!.last!.font == "Georgia-Bold", "font became \(plan.marks[0]!.last!.font)")
+        let wide = plan.marks[0]!.last!
+        check(wide.rect.height < wide.textSize(width: 100_000).height * 1.5, "a one-line heading wrapped: \(wide.rect)")
+        editTool()
+        press(CGPoint(x: 90, y: 580))
+        check(view.editingMark?.id == wide.id, "Edit Text stacked a second box on a retyped line")
+        view.finishEditing()
+        use(.box)
+        pull(CGPoint(x: 300, y: 150), CGPoint(x: 420, y: 240))
+        use(.pen)
+        pull(CGPoint(x: 60, y: 150), CGPoint(x: 160, y: 220))
+        use(.select)
+        check(plan.marks[0]!.map(\.kind) == [.note, .text, .text, .box, .pen], "marks are \(plan.marks[0]!.map(\.kind))")
+        settle()
+        capture("edited")
+        let reopened = PDFDocument(data: view.document!.dataRepresentation()!)!
+        let types = reopened.page(at: 0)!.annotations.compactMap(\.type).filter { $0 != "Popup" }
+        check(types.sorted() == ["FreeText", "FreeText", "Ink", "Square", "Text"], "export holds \(types)")
+        check(source!.page(at: 0)!.annotations.isEmpty, "marks reached the source")
+
+        // Annotations saved by any app can be moved and deleted too.
+        load(reopened, URL(fileURLWithPath: "Reopened.pdf"))
+        fit()
+        settle()
+        press(CGPoint(x: 210, y: 300))
+        guard case .original? = view.picked?.target else { return check(false, "an existing note cannot be picked") }
+        pull(CGPoint(x: 210, y: 300), CGPoint(x: 260, y: 350))
+        box = view.annotation(for: view.picked!)!.bounds
+        check(abs(box.midX - 260) < 2, "existing note moved to \(box)")
+        view.keyDown(with: key("\u{7f}", code: 51, modifiers: []))
+        settle()
+        check(!view.document!.page(at: 0)!.annotations.contains { $0.type == "Text" }, "existing note was not deleted")
+        undo()
+        undo()
+        box = view.document!.page(at: 0)!.annotations.first { $0.type == "Text" }!.bounds
+        check(abs(box.midX - 210) < 2, "undo left the existing note at \(box)")
+        check(!window.isDocumentEdited, "undoing everything left the document dirty")
+        rotate()
+        fit()
+        settle()
+        textTool()
+        press(CGPoint(x: 250, y: 100))
+        view.field!.insertText("Upright on a turned page", replacementRange: NSRange(location: NSNotFound, length: 0))
+        view.finishEditing()
+        let turned = plan.marks[0]!.last!
+        check(turned.turn == 90 && turned.rect.height > turned.rect.width, "text on a turned page is \(turned.rect)")
+        settle()
+        capture("turned")
+        while !history.isEmpty { undo() }
+        load(samplePDF(["Drag across these words"]), URL(fileURLWithPath: "Drag.pdf"))
+        fit()
+        settle()
+        highlight()
+        check(tool == .highlight, "Highlight did not wait for a drag")
+        pull(CGPoint(x: 44, y: 580), CGPoint(x: 200, y: 580))
+        settle()
+        check(plan.marks[0]?.first?.kind == .highlight, "dragging with Highlight marked nothing")
+        use(.select)
+        press(CGPoint(x: 80, y: 580))
+        check(view.picked != nil, "a highlight cannot be picked")
+        deletePicked()
+        check(plan.marks[0]?.isEmpty == true, "the highlight was not deleted")
+        while !history.isEmpty { undo() }
+        print("PASS: add, type, drag, resize, restyle, retype, delete and undo on the page")
+    }
+
+    func selectionTest() {
+        func pick(_ rows: IndexSet) {
+            rail.table.selectRowIndexes(rows, byExtendingSelection: false)
+            settle()
+        }
+        load(samplePDF(["A", "B", "C", "D", "E"]), URL(fileURLWithPath: "Selection.pdf"))
+        pick(IndexSet([1, 3]))
+        check(index == 1, "view stayed on page \(index + 1), outside the selection")
+        rotate()
+        settle()
+        check(plan.pages == [0,5,8,13,16] && rail.selection == IndexSet([1,3]), "rotate gave \(plan.pages)")
+        check(history.count == 1, "one rotate took \(history.count) undo steps")
+        let item = NSApp.mainMenu!.items.compactMap { $0.submenu?.items.first { $0.action == #selector(removePage) } }[0]
+        check(validateMenuItem(item) && item.title == "Remove 2 Pages", "menu says \(item.title)")
+        later()
+        settle()
+        check(plan.pages == [0,8,16,5,13] && rail.selection == IndexSet([3,4]), "later gave \(plan.pages)")
+        check(!available(#selector(later)) && available(#selector(earlier)), "wrong move buttons at the end")
+        earlier()
+        settle()
+        check(plan.pages == [0,8,5,13,16] && rail.selection == IndexSet([2,3]), "earlier gave \(plan.pages)")
+        window.makeFirstResponder(rail.table)
+        rail.table.keyDown(with: key("\u{7f}", code: 51, modifiers: []))
+        settle()
+        check(plan.pages == [0,8,16] && rail.selection.count == 1, "Delete left \(plan.pages)")
+        undo()
+        settle()
+        check(plan.pages == [0,8,5,13,16], "one undo did not restore both pages")
+        pick(IndexSet(0..<5))
+        check(!available(#selector(removePage)), "every page can be removed")
+        pick(IndexSet([0, 1]))
+        toggleRail()
+        check(targets == IndexSet(integer: index), "a hidden selection is still used")
+        toggleRail()
+        while !history.isEmpty { undo() }
+        print("PASS: rotate, move, Delete and menu titles follow the selected pages")
+    }
+
+    func focusTest() {
+        window.setContentSize(NSSize(width: 1040, height: 650))
+        find()
+        settle()
+        var reached = Set<NSView>()
+        var next: NSView? = view
+        for _ in 0..<500 {
+            next = next?.nextKeyView
+            if let next { reached.insert(next) }
+        }
+        let targets: [NSView] = [rail.table, pageField, search, export] + Array(buttons.values)
+        let missed = targets.filter { !$0.isHiddenOrHasHiddenAncestor && !reached.contains($0) }
+        check(missed.isEmpty, "Tab never reaches \(missed.map { $0.toolTip ?? $0.className })")
+        closeFind()
+        print("PASS: Tab loop reaches the rail, toolbar, page field and find bar")
+    }
+}
+
+func check(_ condition: @autoclosure () throws -> Bool, _ message: String) rethrows {
+    guard try !condition() else { return }
+    FileHandle.standardError.write(Data("FAIL: \(message)\n".utf8))
+    exit(1)
 }
 
 func utilityTests() throws {
@@ -218,6 +621,23 @@ func utilityTests() throws {
             preconditionFailure("Invalid CLI input accepted")
         } catch {}
     }
+    let four = directory.appendingPathComponent("four.pdf")
+    try PDFOutput(samplePDF(["One", "Two", "Three", "Four"])).write(to: four)
+    let part = directory.appendingPathComponent("part.pdf").path
+    _ = try Operation(["split", "--output", part, "--pages", "2,4", four.path]).run()
+    let parts = (1...3).map { PDFDocument(url: directory.appendingPathComponent("part-\($0).pdf")) }
+    check(parts.map { $0?.pageCount } == [1,2,1], "split page counts \(parts.map { $0?.pageCount })")
+    check(parts[1]?.page(at: 0)?.string?.contains("Two") == true, "part 2 starts on the wrong page")
+    let blocked = directory.appendingPathComponent("blocked-2.pdf")
+    try Data("keep".utf8).write(to: blocked)
+    for (output, pages) in [("blocked.pdf", "2,4"), ("first.pdf", "1"), ("range.pdf", "5")] {
+        let path = directory.appendingPathComponent(output).path
+        let result = try? Operation(["split", "--output", path, "--pages", pages, four.path]).run()
+        let first = path.replacingOccurrences(of: ".pdf", with: "-1.pdf")
+        check(result == nil && !FileManager.default.fileExists(atPath: first), "split \(output) left files behind")
+    }
+    try check(try Data(contentsOf: blocked) == Data("keep".utf8), "split replaced an existing file")
+    print("PASS: split starts, page order, invalid pages and no partial output")
     func call(_ name: String) -> Bool {
         let request = """
         {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"weaver_pdf","arguments":{"operation":"rotate","inputs":["extracted.pdf"],"pages":[1],"output":"\(name)"}}}

@@ -9,12 +9,20 @@ extension Reader: NSMenuItemValidation {
             return result
         }
         let app = menu("Weaver")
+        app.addItem(withTitle: "About Weaver", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide Weaver", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+            .keyEquivalentModifierMask = [.command, .option]
+        app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        app.addItem(.separator())
         app.addItem(withTitle: "Quit Weaver", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = menu("File")
         add(file, "Open PDF…", #selector(choose), "o")
         add(file, "Create PDF from Images…", #selector(importImages))
         add(file, "Append PDFs…", #selector(combine), "o", [.command, .shift])
         add(file, "Extract Selected Pages…", #selector(extract), "e", [.command, .shift])
+        add(file, "Split Before Selected Pages…", #selector(splitCopy))
         add(file, "Export Compressed Copy…", #selector(compressCopy))
         add(file, "Export Copy…", #selector(exportCopy), "s")
         file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -35,6 +43,9 @@ extension Reader: NSMenuItemValidation {
         let display = menu("View")
         add(display, "Thumbnails", #selector(toggleRail), "1", [.command, .option])
         zoomItems(display)
+        display.addItem(.separator())
+        display.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+            .keyEquivalentModifierMask = [.command, .control]
         let go = menu("Go")
         add(go, "Go to Page…", #selector(focusPage), "l")
         add(go, "Previous Page", #selector(previousPage), "[")
@@ -43,6 +54,10 @@ extension Reader: NSMenuItemValidation {
         add(go, "Last Page", #selector(lastPage), "]", [.option, .command])
         pageItems(menu("Pages"))
         markupItems(menu("Markup"))
+        let windows = menu("Window")
+        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        NSApp.windowsMenu = windows
         NSApp.mainMenu = main
     }
 
@@ -54,9 +69,15 @@ extension Reader: NSMenuItemValidation {
     }
 
     func zoomItems(_ menu: NSMenu) {
+        add(menu, "Zoom In", #selector(larger), "+")
+        // Accept ⌘= too, since + needs Shift on most keyboards.
         add(menu, "Zoom In", #selector(larger), "=")
+        menu.items.last?.isHidden = true
+        menu.items.last?.allowsKeyEquivalentWhenHidden = true
         add(menu, "Zoom Out", #selector(smaller), "-")
+        add(menu, "Actual Size", #selector(actualSize), "1")
         add(menu, "Fit Page", #selector(fit), "0")
+        add(menu, "Fit Width", #selector(fitWidth), "2")
     }
 
     func pageItems(_ menu: NSMenu) {
@@ -66,30 +87,40 @@ extension Reader: NSMenuItemValidation {
         add(menu, "Remove Page", #selector(removePage), "\u{8}")
     }
 
+    func markupItems(_ menu: NSMenu) {
+        add(menu, "Edit Text", #selector(editTool), "t", [.command, .option])
+        add(menu, "Text Box", #selector(textTool), "t", [.command, .shift])
+        menu.addItem(.separator())
+        add(menu, "Highlight", #selector(highlight), "h", [.command, .shift])
+        add(menu, "Underline", #selector(underline), "u", [.command, .shift])
+        add(menu, "Strikeout", #selector(strikeout))
+        menu.addItem(.separator())
+        add(menu, "Note", #selector(note), "n", [.command, .shift])
+        add(menu, "Draw", #selector(penTool), "d", [.command, .shift])
+        add(menu, "Rectangle", #selector(boxTool))
+        add(menu, "Signature…", #selector(sign))
+        menu.addItem(.separator())
+        add(menu, "Delete Annotation", #selector(deletePicked))
+    }
+
     @objc func more() {
         let menu = NSMenu()
-        add(menu, "Export Compressed Copy…", #selector(compressCopy))
-        add(menu, "Append PDFs…", #selector(combine))
-        add(menu, "Extract Selected Pages…", #selector(extract))
-        menu.addItem(.separator())
-        pageItems(menu)
-        menu.addItem(.separator())
-        markupItems(menu)
-        if buttons[#selector(undo)]!.isHidden {
-            menu.addItem(.separator())
-            add(menu, "Undo", #selector(undo), "z")
-            add(menu, "Redo", #selector(redo), "z", [.command, .shift])
-        }
-        if scale.isHidden {
-            menu.addItem(.separator())
-            zoomItems(menu)
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 31), in: buttons[#selector(more)])
+        for action in overflow { add(menu, buttons[action]!.title, action) }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 50), in: buttons[#selector(more)])
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let action = menuItem.action else { return false }
         if action == #selector(toggleRail) { menuItem.state = showRail ? .on : .off }
+        let count = source == nil ? 1 : targets.count
+        let pages = count == 1 ? "Page" : "\(count) Pages"
+        switch action {
+        case #selector(rotate): menuItem.title = count == 1 ? "Rotate Clockwise" : "Rotate \(pages) Clockwise"
+        case #selector(earlier): menuItem.title = "Move \(pages) Earlier"
+        case #selector(later): menuItem.title = "Move \(pages) Later"
+        case #selector(removePage): menuItem.title = "Remove \(pages)"
+        default: break
+        }
         if window.firstResponder is NSTextView {
             if action == #selector(removePage) { return false }
             if action == #selector(menuUndo) { return window.firstResponder?.undoManager?.canUndo == true }
@@ -102,21 +133,25 @@ extension Reader: NSMenuItemValidation {
         if action == #selector(choose) || action == #selector(importImages) { return true }
         guard let source else { return false }
         switch action {
-        case #selector(markupMenu), #selector(note), #selector(sign), #selector(highlight):
-            let allowed = source.allowsDocumentAssembly && source.allowsCommenting &&
+        case #selector(note), #selector(sign), #selector(highlight), #selector(underline), #selector(strikeout),
+             #selector(textTool), #selector(editTool), #selector(penTool), #selector(boxTool):
+            return source.allowsDocumentAssembly && source.allowsCommenting &&
                 plan.additions.allSatisfy { $0.allowsCommenting }
-            return allowed && (action != #selector(highlight) || view.currentSelection?.string?.isEmpty == false)
+        case #selector(deletePicked), #selector(editPicked): return view.picked != nil
         case #selector(undo), #selector(menuUndo): return !history.isEmpty
         case #selector(redo), #selector(menuRedo): return !future.isEmpty
-        case #selector(earlier): return source.allowsDocumentAssembly && index > 0
-        case #selector(later): return source.allowsDocumentAssembly && index + 1 < plan.pages.count
+        case #selector(earlier): return source.allowsDocumentAssembly && targets != IndexSet(integersIn: 0..<targets.count)
+        case #selector(later):
+            let count = plan.pages.count
+            return source.allowsDocumentAssembly && targets != IndexSet(integersIn: (count - targets.count)..<count)
         case #selector(combine), #selector(extract), #selector(rotate): return source.allowsDocumentAssembly
-        case #selector(removePage): return source.allowsDocumentAssembly && plan.pages.count > 1
+        case #selector(removePage): return source.allowsDocumentAssembly && targets.count < plan.pages.count
+        case #selector(splitCopy): return source.allowsDocumentAssembly && plan.pages.count > 1
         case #selector(previousPage), #selector(firstPage): return index > 0
         case #selector(nextPage), #selector(lastPage): return index + 1 < plan.pages.count
         case #selector(previousMatch), #selector(nextMatch): return !matches.isEmpty
-        case #selector(larger): return view.canZoomIn
-        case #selector(smaller): return view.canZoomOut
+        case #selector(larger): return view.scaleFactor < Self.maxScale
+        case #selector(smaller): return view.scaleFactor > Self.minScale
         default: return true
         }
     }
@@ -135,6 +170,7 @@ extension Reader: NSMenuItemValidation {
         guard let page = view.document?.page(at: number) else { return }
         window.makeFirstResponder(view)
         view.go(to: page)
+        if fitMode == .page { applyFit() }
         refresh()
     }
     @objc func previousPage() { navigate(index - 1) }

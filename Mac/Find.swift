@@ -2,7 +2,7 @@ import PDFKit
 
 extension Reader: NSSearchFieldDelegate, PDFDocumentDelegate {
     @objc func find() {
-        placement = nil
+        view.finishEditing()
         finding = true
         refresh()
         root.layoutSubtreeIfNeeded()
@@ -10,7 +10,6 @@ extension Reader: NSSearchFieldDelegate, PDFDocumentDelegate {
     }
 
     @objc func closeFind() {
-        placement = nil
         finding = false
         search.stringValue = ""
         resetSearch()

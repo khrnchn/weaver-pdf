@@ -19,6 +19,7 @@ class Surface: NSView {
     var fill: NSColor = .paper
     var bottomLine = false
     var rightLine = false
+    var topLine = false
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
         fill.setFill()
@@ -26,6 +27,7 @@ class Surface: NSView {
         let pixel = 1 / (window?.backingScaleFactor ?? 1)
         NSColor.separatorColor.setFill()
         if bottomLine { NSRect(x: 0, y: bounds.height - pixel, width: bounds.width, height: pixel).fill() }
+        if topLine { NSRect(x: 0, y: 0, width: bounds.width, height: pixel).fill() }
         if rightLine { NSRect(x: bounds.width - pixel, y: 0, width: pixel, height: bounds.height).fill() }
     }
 }
@@ -107,35 +109,81 @@ final class Workspace: Surface {
     }
 }
 
-final class DocumentView: PDFView {
-    weak var reader: Reader?
-    override func mouseDown(with event: NSEvent) {
-        guard let reader, reader.placement != nil else { super.mouseDown(with: event); return }
-        let point = convert(event.locationInWindow, from: nil)
-        if let page = page(for: point, nearest: false) {
-            reader.place(on: page, at: convert(point, to: page))
+// A labelled tool, as in a ribbon: icon above its name, filled while active.
+final class ToolButton: NSButton {
+    var active = false { didSet { needsDisplay = true } }
+    private var hovering = false { didSet { needsDisplay = true } }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func draw(_ dirtyRect: NSRect) {
+        if active || (hovering && isEnabled) {
+            (active ? NSColor.ink.withAlphaComponent(0.16) : NSColor.labelColor.withAlphaComponent(0.07)).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
+final class Ribbon: Surface {
+    var dividers = [CGFloat]() { didSet { needsDisplay = true } }
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        NSColor.separatorColor.setFill()
+        for x in dividers { NSRect(x: x, y: 12, width: 1, height: bounds.height - 24).fill() }
+    }
+}
+
+final class Swatch: NSButton {
+    var color = NSColor.black
+    var chosen = false { didSet { needsDisplay = true } }
+    override func draw(_ dirtyRect: NSRect) {
+        let circle = NSRect(x: bounds.midX - 7, y: bounds.midY - 7, width: 14, height: 14)
+        color.setFill()
+        NSBezierPath(ovalIn: circle).fill()
+        NSColor.labelColor.withAlphaComponent(0.35).setStroke()
+        NSBezierPath(ovalIn: circle).stroke()
+        if chosen {
+            NSColor.ink.setStroke()
+            let ring = NSBezierPath(ovalIn: circle.insetBy(dx: -3, dy: -3))
+            ring.lineWidth = 1.5
+            ring.stroke()
         }
     }
+}
 
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53, reader?.finding == true || reader?.placement != nil {
-            reader?.closeFind()
-            return
+// Floats over the page, so picking a mark never shifts the document.
+final class StyleBar: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+        NSColor.paper.setFill()
+        shape.fill()
+        NSColor.separatorColor.setStroke()
+        shape.stroke()
+    }
+}
+
+enum Tab: Int, CaseIterable {
+    case home, comment, pages
+    var title: String { ["Home", "Comment", "Pages"][rawValue] }
+    // nil starts a new group.
+    var tools: [Selector?] {
+        switch self {
+        case .home: return [#selector(Reader.selectTool), #selector(Reader.editTool), #selector(Reader.textTool), nil,
+                            #selector(Reader.highlight), #selector(Reader.note), #selector(Reader.penTool),
+                            #selector(Reader.sign), nil,
+                            #selector(Reader.combine), #selector(Reader.importImages), #selector(Reader.compressCopy)]
+        case .comment: return [#selector(Reader.selectTool), nil, #selector(Reader.highlight), #selector(Reader.underline),
+                               #selector(Reader.strikeout), nil, #selector(Reader.note), #selector(Reader.textTool), nil,
+                               #selector(Reader.penTool), #selector(Reader.boxTool), #selector(Reader.sign)]
+        case .pages: return [#selector(Reader.rotate), #selector(Reader.earlier), #selector(Reader.later),
+                             #selector(Reader.removePage), nil, #selector(Reader.combine), #selector(Reader.extract),
+                             #selector(Reader.splitCopy)]
         }
-        if event.keyCode == 36, reader?.placement != nil, let page = currentPage {
-            let box = page.bounds(for: .cropBox)
-            reader?.place(on: page, at: CGPoint(x: box.midX, y: box.midY))
-            return
-        }
-        if event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
-            switch event.keyCode {
-            case 123, 116: reader?.previousPage()
-            case 124, 121: reader?.nextPage()
-            case 115: reader?.firstPage()
-            case 119: reader?.lastPage()
-            default: super.keyDown(with: event)
-            }
-        } else { super.keyDown(with: event) }
     }
 }
 
@@ -148,14 +196,19 @@ extension Reader {
         view.backgroundColor = .canvas
         view.displayMode = .singlePageContinuous
         view.pageBreakMargins = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+        view.minScaleFactor = Self.minScale
+        view.maxScaleFactor = Self.maxScale
+        view.installOverlay()
         rail.configure(self)
         railBox.fill = .sidebar
         railBox.rightLine = true
-        bar.bottomLine = true
+        ribbon.bottomLine = true
         findBar.bottomLine = true
+        status.topLine = true
         railBox.addSubview(rail)
-        for item in [railBox, view, bar, findBar, welcome] { root.addSubview(item) }
+        for item in [header, ribbon, findBar, railBox, view, status, styleBar, welcome] { root.addSubview(item) }
 
+        welcome.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         welcome.orientation = .vertical
         welcome.spacing = 9
         let mark = Mark()
@@ -178,49 +231,143 @@ extension Reader {
         welcome.setCustomSpacing(22, after: detail)
         welcome.setCustomSpacing(12, after: mark)
 
-        func icon(_ title: String, _ symbol: String, _ action: Selector, in row: NSView = bar) {
+        @discardableResult
+        func icon(_ title: String, _ symbol: String, _ action: Selector, in row: NSView) -> NSButton {
             let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)!
-            let button = NSButton(image: image, target: self, action: action)
-            button.bezelStyle = .recessed
-            button.showsBorderOnlyWhileMouseInside = true
+            let button = ToolButton(image: image, target: self, action: action)
+            button.isBordered = false
             button.imagePosition = .imageOnly
             button.toolTip = title
             button.setAccessibilityLabel(title)
             buttons[action] = button
             row.addSubview(button)
+            return button
+        }
+        func tool(_ label: String, _ symbol: String, _ action: Selector, _ tip: String) {
+            let button = icon(tip, symbol, action, in: ribbon)
+            button.title = label
+            button.imagePosition = .imageAbove
+            button.font = .systemFont(ofSize: 11)
+            // Symbols differ in height. A fixed canvas keeps every label on one line.
+            let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: label)!
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .regular))!
+            let canvas = NSImage(size: NSSize(width: 26, height: 20), flipped: false) { area in
+                glyph.draw(in: NSRect(x: area.midX - glyph.size.width / 2, y: area.midY - glyph.size.height / 2,
+                                      width: glyph.size.width, height: glyph.size.height))
+                return true
+            }
+            canvas.isTemplate = true
+            button.image = canvas
+            button.setAccessibilityLabel(label)
         }
 
-        icon("Show or hide thumbnails (⌘⌥1)", "sidebar.left", #selector(toggleRail))
-        icon("Open PDF (⌘O)", "folder", #selector(choose))
-        icon("Undo (⌘Z)", "arrow.uturn.backward", #selector(undo))
-        icon("Redo (⇧⌘Z)", "arrow.uturn.forward", #selector(redo))
-        icon("Previous page", "chevron.left", #selector(previousPage))
-        icon("Next page", "chevron.right", #selector(nextPage))
-        icon("Zoom out (⌘−)", "minus", #selector(smaller))
-        icon("Zoom in (⌘+)", "plus", #selector(larger))
-        icon("Fit page (⌘0)", "arrow.up.left.and.arrow.down.right", #selector(fit))
-        icon("Rotate clockwise (⌘R)", "rotate.right", #selector(rotate))
-        icon("Markup", "pencil.tip.crop.circle", #selector(markupMenu))
-        icon("Find (⌘F)", "magnifyingglass", #selector(find))
-        icon("More actions", "ellipsis.circle", #selector(more))
+        icon("Show or hide thumbnails (⌥⌘1)", "sidebar.left", #selector(toggleRail), in: header)
+        icon("Open PDF (⌘O)", "folder", #selector(choose), in: header)
+        for tab in Tab.allCases {
+            let button = ToolButton(title: tab.title, target: self, action: #selector(pickTab))
+            button.isBordered = false
+            button.font = .systemFont(ofSize: 13, weight: .medium)
+            button.tag = tab.rawValue
+            button.setAccessibilityLabel("\(tab.title) tools")
+            header.addSubview(button)
+            tabs.append(button)
+        }
+        icon("Undo (⌘Z)", "arrow.uturn.backward", #selector(undo), in: header)
+        icon("Redo (⇧⌘Z)", "arrow.uturn.forward", #selector(redo), in: header)
+        icon("Find (⌘F)", "magnifyingglass", #selector(find), in: header)
         export.target = self
         export.action = #selector(exportCopy)
         export.bezelColor = .ink
         export.toolTip = "Export a copy (⌘S)"
-        bar.addSubview(export)
+        header.addSubview(export)
+
+        tool("Select", "cursorarrow", #selector(selectTool), "Select text, or move and resize notes and text boxes (Esc)")
+        tool("Edit Text", "character.cursor.ibeam", #selector(editTool), "Click a line to retype it. The old text is covered, not deleted from the file.")
+        tool("Text Box", "textbox", #selector(textTool), "Add new text anywhere (⇧⌘T)")
+        tool("Highlight", "highlighter", #selector(highlight), "Highlight text (⇧⌘H)")
+        tool("Underline", "underline", #selector(underline), "Underline text (⇧⌘U)")
+        tool("Strikeout", "strikethrough", #selector(strikeout), "Strike out text")
+        tool("Note", "note.text", #selector(note), "Add a note (⇧⌘N)")
+        tool("Draw", "pencil.tip", #selector(penTool), "Draw freehand (⇧⌘D)")
+        tool("Rectangle", "rectangle", #selector(boxTool), "Draw a rectangle")
+        tool("Signature", "signature", #selector(sign), "Draw and place a signature")
+        tool("Add PDFs", "doc.badge.plus", #selector(combine), "Append PDFs to this one (⇧⌘O)")
+        tool("Images", "photo.on.rectangle", #selector(importImages), "Create a PDF from images")
+        tool("Compress", "arrow.down.right.and.arrow.up.left", #selector(compressCopy), "Export a smaller copy")
+        tool("Rotate", "rotate.right", #selector(rotate), "Rotate selected pages clockwise (⌘R)")
+        tool("Earlier", "arrow.up", #selector(earlier), "Move selected pages earlier (⇧⌘[)")
+        tool("Later", "arrow.down", #selector(later), "Move selected pages later (⇧⌘])")
+        tool("Remove", "trash", #selector(removePage), "Remove selected pages (⌘Delete)")
+        tool("Extract", "doc.on.doc", #selector(extract), "Save selected pages as a new PDF (⇧⌘E)")
+        tool("Split", "scissors", #selector(splitCopy), "Start a new file at each selected page")
+        tool("More", "ellipsis", #selector(more), "Tools that do not fit in this window")
+
+        icon("Previous page (←)", "chevron.left", #selector(previousPage), in: status)
+        icon("Next page (→)", "chevron.right", #selector(nextPage), in: status)
+        icon("Fit width", "arrow.left.and.right", #selector(fitWidth), in: status)
+        icon("Fit page (⌘0)", "arrow.up.left.and.arrow.down.right", #selector(fit), in: status)
+        icon("Zoom out (⌘−)", "minus", #selector(smaller), in: status)
+        icon("Zoom in (⌘+)", "plus", #selector(larger), in: status)
+        let percent = icon("Choose a zoom level", "percent", #selector(zoomMenu), in: status)
+        percent.imagePosition = .noImage
+        percent.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        slider.minValue = log2(Double(Self.minScale))
+        slider.maxValue = log2(Double(Self.maxScale))
+        slider.controlSize = .small
+        slider.target = self
+        slider.action = #selector(slideZoom)
+        slider.setAccessibilityLabel("Zoom")
+        status.addSubview(slider)
         pageField.alignment = .center
         pageField.bezelStyle = .roundedBezel
+        pageField.controlSize = .small
         pageField.target = self
         pageField.action = #selector(jump)
         pageField.delegate = self
         pageField.setAccessibilityLabel("Go to page")
-        for field in [pageField, total, scale, resultLabel] {
+        for field in [pageField, total, resultLabel] {
             field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
             field.textColor = field === pageField ? .labelColor : .muted
             field.lineBreakMode = .byTruncatingTail
-            (field === resultLabel ? findBar : bar).addSubview(field)
+            (field === resultLabel ? findBar : status).addSubview(field)
         }
-        scale.alignment = .center
+
+        styleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        styleBar.addSubview(styleLabel)
+        for (i, name) in ["Black", "Red", "Orange", "Yellow", "Green", "Blue"].enumerated() {
+            let swatch = Swatch(title: "", target: self, action: #selector(pickColor))
+            swatch.isBordered = false
+            swatch.color = Self.palette[i]
+            swatch.tag = i
+            swatch.toolTip = name
+            swatch.setAccessibilityLabel(name)
+            swatches.append(swatch)
+            styleBar.addSubview(swatch)
+        }
+        sizeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        sizeLabel.alignment = .center
+        for (title, symbol, action) in [("Smaller", "minus", #selector(smallerSize)), ("Larger", "plus", #selector(largerSize)),
+                                        ("Font, bold and italic", "textformat", #selector(fontMenu)),
+                                        ("Edit text (Return)", "pencil", #selector(editPicked)),
+                                        ("Delete (⌫)", "trash", #selector(deletePicked)),
+                                        ("Done (Esc)", "xmark", #selector(selectTool))] {
+            let button: NSButton
+            if action == #selector(selectTool) {
+                // Select already has a ribbon button, so keep that one registered.
+                let ribbonButton = buttons[action]
+                button = icon(title, symbol, action, in: styleBar)
+                buttons[action] = ribbonButton
+            } else { button = icon(title, symbol, action, in: styleBar) }
+            if action == #selector(largerSize) { styleBar.addSubview(sizeLabel) }
+            styleBar.addSubview(button)
+        }
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.22)
+        shadow.shadowBlurRadius = 10
+        shadow.shadowOffset = NSSize(width: 0, height: -3)
+        styleBar.wantsLayer = true
+        styleBar.shadow = shadow
+
         search.placeholderString = "Find in document"
         search.delegate = self
         search.target = self
@@ -228,12 +375,14 @@ extension Reader {
         search.sendsSearchStringImmediately = false
         search.sendsWholeSearchString = true
         findBar.addSubview(search)
-        findBar.addSubview(prompt)
-        prompt.lineBreakMode = .byTruncatingTail
-        prompt.textColor = .muted
         icon("Previous match (⇧⌘G)", "chevron.up", #selector(previousMatch), in: findBar)
         icon("Next match (⌘G)", "chevron.down", #selector(nextMatch), in: findBar)
         icon("Close find (Esc)", "xmark", #selector(closeFind), in: findBar)
+    }
+
+    @objc func pickTab(_ sender: NSButton) {
+        tab = Tab(rawValue: sender.tag)!
+        refresh()
     }
 
     func arrange(in size: NSSize) {
@@ -241,58 +390,125 @@ extension Reader {
         let h = size.height
         let empty = source == nil
         welcome.isHidden = !empty
-        bar.isHidden = empty
-        findBar.isHidden = empty || (!finding && placement == nil)
-        search.isHidden = !finding
-        resultLabel.isHidden = !finding
-        prompt.isHidden = placement == nil
-        prompt.frame = NSRect(x: 16, y: 11, width: w - 62, height: 20)
-        view.isHidden = empty
-        if empty && w > 0 && h > 0 {
+        for item in [header, ribbon, status, view] { item.isHidden = empty }
+        findBar.isHidden = empty || !finding
+        railBox.isHidden = empty || !showRail
+        if empty {
+            styleBar.isHidden = true
+            guard w > 0, h > 0 else { return }
             let fit = welcome.fittingSize
             welcome.frame = NSRect(x: (w - fit.width) / 2, y: (h - fit.height) / 2,
                                    width: fit.width, height: fit.height).integral
+            return
         }
-        bar.frame = NSRect(x: 0, y: 0, width: w, height: 46)
-        findBar.frame = NSRect(x: 0, y: 46, width: w, height: 40)
-        let y: CGFloat = findBar.isHidden ? 46 : 86
+        header.frame = NSRect(x: 0, y: 0, width: w, height: 40)
+        ribbon.frame = NSRect(x: 0, y: 40, width: w, height: 58)
+        findBar.frame = NSRect(x: 0, y: 98, width: w, height: 40)
+        status.frame = NSRect(x: 0, y: h - 30, width: w, height: 30)
+        let y: CGFloat = finding ? 138 : 98
         let side: CGFloat = showRail ? (w < 760 ? 124 : 148) : 0
-        railBox.isHidden = empty || !showRail
-        railBox.frame = NSRect(x: 0, y: y, width: max(124, side), height: h - y)
+        railBox.frame = NSRect(x: 0, y: y, width: max(124, side), height: max(0, h - y - 30))
         rail.frame = railBox.bounds.insetBy(dx: 1, dy: 0)
-        view.frame = NSRect(x: side, y: y, width: w - side, height: h - y)
-
-        func place(_ action: Selector, _ x: CGFloat, _ visible: Bool = true, _ top: CGFloat = 8) {
-            let button = buttons[action]!
-            button.isHidden = !visible
-            button.frame = NSRect(x: x, y: top, width: 30, height: 30)
+        let page = NSRect(x: side, y: y, width: w - side, height: max(0, h - y - 30))
+        if view.frame != page {
+            view.frame = page
+            applyFit()
         }
-        place(#selector(toggleRail), 10)
-        place(#selector(choose), 42)
-        place(#selector(undo), 88, w >= 800)
-        place(#selector(redo), 120, w >= 800)
-        let origin: CGFloat = w >= 800 ? (w - 320) / 2 : 80
-        place(#selector(previousPage), origin)
-        pageField.frame = NSRect(x: origin + 32, y: 11, width: 54, height: 24)
-        total.frame = NSRect(x: origin + 90, y: 15, width: 59, height: 17)
-        place(#selector(nextPage), origin + 150)
-        let zoom = w >= 730
-        place(#selector(smaller), origin + 194, zoom)
-        scale.isHidden = !zoom
-        scale.frame = NSRect(x: origin + 224, y: 15, width: 54, height: 17)
-        place(#selector(larger), origin + 278, zoom)
-        place(#selector(fit), origin + 310, zoom)
-        place(#selector(rotate), w - 214, w >= 580)
-        place(#selector(markupMenu), w - 248, w >= 880)
-        place(#selector(find), w - 180)
-        place(#selector(more), w - 146)
-        export.frame = NSRect(x: w - 111, y: 7, width: 101, height: 32)
-        let x = max(12, w - 510)
+
+        func place(_ action: Selector, _ x: CGFloat, _ top: CGFloat, _ width: CGFloat = 30, _ height: CGFloat = 30) {
+            buttons[action]!.frame = NSRect(x: x, y: top, width: width, height: height)
+        }
+        place(#selector(toggleRail), 8, 5)
+        place(#selector(choose), 40, 5)
+        var x: CGFloat = 82
+        for button in tabs {
+            let width = ceil(button.intrinsicContentSize.width) + 18
+            button.frame = NSRect(x: x, y: 6, width: width, height: 28)
+            x += width + 2
+        }
+        place(#selector(undo), w - 194, 5)
+        place(#selector(redo), w - 162, 5)
+        place(#selector(find), w - 130, 5)
+        export.frame = NSRect(x: w - 92, y: 5, width: 82, height: 30)
+
+        // Tools that do not fit move into More, in order.
+        for item in ribbon.subviews { item.isHidden = true }
+        overflow = []
+        var dividers = [CGFloat]()
+        let widths = tab.tools.map { action in action.map { max(54, ceil(buttons[$0]!.intrinsicContentSize.width) + 10) } ?? 13 }
+        let limit = widths.reduce(8) { $0 + $1 + 2 } <= w ? w : w - 64
+        x = 8
+        for (action, width) in zip(tab.tools, widths) {
+            guard let action else {
+                if overflow.isEmpty && x + width < limit { dividers.append(x + 5) ; x += width }
+                continue
+            }
+            if !overflow.isEmpty || x + width > limit { overflow.append(action); continue }
+            buttons[action]!.isHidden = false
+            place(action, x, 5, width, 48)
+            x += width + 2
+        }
+        if let last = dividers.last, last + 10 > x { dividers.removeLast() }
+        ribbon.dividers = dividers
+        buttons[#selector(more)]!.isHidden = overflow.isEmpty
+        place(#selector(more), w - 62, 5, 54, 48)
+
+        place(#selector(previousPage), 8, 3, 24, 24)
+        pageField.frame = NSRect(x: 36, y: 5, width: 46, height: 20)
+        total.frame = NSRect(x: 87, y: 7, width: min(59, ceil(total.fittingSize.width)), height: 17)
+        place(#selector(nextPage), total.frame.maxX + 6, 3, 24, 24)
+        place(#selector(zoomMenu), w - 66, 3, 58, 24)
+        place(#selector(larger), w - 94, 3, 24, 24)
+        slider.isHidden = w < 640
+        slider.frame = NSRect(x: w - 218, y: 5, width: 120, height: 20)
+        let left = slider.isHidden ? w - 122 : w - 246
+        place(#selector(smaller), left, 3, 24, 24)
+        place(#selector(fit), left - 34, 3, 24, 24)
+        place(#selector(fitWidth), left - 62, 3, 24, 24)
+
+        x = max(12, w - 510)
         search.frame = NSRect(x: x, y: 6, width: w - x - 229, height: 27)
         resultLabel.frame = NSRect(x: w - 219, y: 12, width: 104, height: 17)
-        place(#selector(previousMatch), w - 110, finding, 5)
-        place(#selector(nextMatch), w - 78, finding, 5)
-        place(#selector(closeFind), w - 40, true, 5)
+        place(#selector(previousMatch), w - 110, 5)
+        place(#selector(nextMatch), w - 78, 5)
+        place(#selector(closeFind), w - 40, 5)
+        arrangeStyleBar(over: page)
+    }
+
+    func arrangeStyleBar(over page: NSRect) {
+        let mark = styled
+        let working = view.editingMark != nil || view.picked != nil
+        styleBar.isHidden = tool == .select && !working
+        guard !styleBar.isHidden else { return }
+        // This runs during layout. Setting label text schedules another layout, so only set changes.
+        let caption = working ? (mark?.title ?? "Annotation") : tool.hint
+        if styleLabel.stringValue != caption { styleLabel.stringValue = caption }
+        styleLabel.isHidden = working && page.width < 440
+        let styling = mark != nil && (working || tool != .edit) && (working || page.width >= 520)
+        for (i, swatch) in swatches.enumerated() {
+            swatch.isHidden = !styling
+            swatch.chosen = mark?.color == Self.palette[i]
+        }
+        let sized = styling && [.text, .pen, .box, .signature].contains(mark!.kind)
+        let size = mark.map { String(format: "%g", (Double($0.size) * 10).rounded() / 10) } ?? ""
+        if sizeLabel.stringValue != size { sizeLabel.stringValue = size }
+        sizeLabel.isHidden = !sized
+        buttons[#selector(smallerSize)]!.isHidden = !sized
+        buttons[#selector(largerSize)]!.isHidden = !sized
+        buttons[#selector(fontMenu)]!.isHidden = !styling || mark!.kind != .text
+        let editable = view.picked != nil && (mark == nil ? view.picked.flatMap(view.annotation)?.contents?.isEmpty == false
+                                              : [.text, .note].contains(mark!.kind))
+        buttons[#selector(editPicked)]!.isHidden = !editable
+        buttons[#selector(deletePicked)]!.isHidden = view.picked == nil
+        var x: CGFloat = 12
+        for item in styleBar.subviews where !item.isHidden {
+            let label = item === styleLabel
+            let width = label ? ceil(styleLabel.fittingSize.width) : 26
+            item.frame = NSRect(x: x, y: label || item === sizeLabel ? 10 : 5, width: width,
+                                height: label || item === sizeLabel ? 16 : 26)
+            x += width + (label ? 12 : 3)
+        }
+        styleBar.frame = NSRect(x: page.midX - (x + 5) / 2, y: page.maxY - 50, width: x + 5, height: 36).integral
     }
 }
 

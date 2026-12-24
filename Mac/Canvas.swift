@@ -1,0 +1,620 @@
+import PDFKit
+
+enum Tool {
+    case select, text, edit, highlight, underline, strikeout, note, pen, box, sign
+
+    var kind: Markup.Kind? {
+        switch self {
+        case .select: return nil
+        case .text, .edit: return .text
+        case .highlight: return .highlight
+        case .underline: return .underline
+        case .strikeout: return .strikeout
+        case .note: return .note
+        case .pen: return .pen
+        case .box: return .box
+        case .sign: return .signature
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .select: return ""
+        case .text: return "Click or drag to add text"
+        case .edit: return "Click a line to retype it"
+        case .highlight, .underline, .strikeout: return "Drag across text"
+        case .note: return "Click to add a note"
+        case .pen: return "Draw on the page"
+        case .box: return "Drag a rectangle"
+        case .sign: return "Click to place signature"
+        }
+    }
+}
+
+// Something on the page that can be moved: a Weaver mark, or an annotation already in the file.
+struct Pick: Equatable {
+    enum Target: Equatable { case mark(UUID), original(Int) }
+    var row: Int
+    var target: Target
+}
+
+final class PageText: NSTextView {
+    var finish: (() -> Void)?
+    override func cancelOperation(_ sender: Any?) { finish?() }
+}
+
+final class Overlay: NSView {
+    weak var canvas: DocumentView?
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
+    }
+    override func draw(_ dirtyRect: NSRect) { canvas?.drawOverlay() }
+}
+
+final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
+    private enum Drag {
+        case move(CGRect, NSPoint)
+        case resize(CGRect, corner: Int)
+        case band(PDFPage, NSPoint)
+        case ink(PDFPage, [CGPoint])
+        case text(NSPoint)
+    }
+    private struct Session {
+        var mark: Markup
+        var row: Int
+        var original: Markup?
+        var covered: String?
+        var minimumWidth: CGFloat?
+    }
+
+    weak var reader: Reader?
+    let overlay = Overlay()
+    private(set) var field: PageText?
+    private var popover: NSPopover?
+    private var session: Session?
+    private var drag: Drag?
+    private var pointer = NSPoint.zero
+    private var draggedRect: CGRect?
+    var picked: Pick? {
+        didSet {
+            overlay.needsDisplay = true
+            if picked != oldValue { reader?.refresh() }
+        }
+    }
+    var editingMark: Markup? { session?.mark }
+
+    func installOverlay() {
+        overlay.canvas = self
+        overlay.frame = bounds
+        overlay.autoresizingMask = [.width, .height]
+        addSubview(overlay)
+        NotificationCenter.default.addObserver(self, selector: #selector(moved),
+                                               name: NSView.boundsDidChangeNotification, object: nil)
+    }
+
+    @objc func moved(_ note: Notification) {
+        // Only the page's scroll view. The text editor's own views also post this while laying out.
+        guard let clip = note.object as? NSClipView, clip === documentView?.enclosingScrollView?.contentView else { return }
+        placeField()
+        overlay.needsDisplay = true
+    }
+
+    // MARK: Picking
+
+    func originals(on page: PDFPage) -> [PDFAnnotation] {
+        page.annotations.filter { !($0 is MarkAnnotation) && $0.type != "Popup" }
+    }
+
+    // Deleted annotations are missing from the live page, so match by order among those that remain.
+    private func position(of annotation: PDFAnnotation, row: Int, page: PDFPage) -> Int? {
+        guard let reader, let order = originals(on: page).firstIndex(where: { $0 === annotation }) else { return nil }
+        let remaining = reader.originalPositions(row)
+        return remaining.indices.contains(order) ? remaining[order] : nil
+    }
+
+    func annotation(for pick: Pick) -> PDFAnnotation? {
+        guard let reader, let page = document?.page(at: pick.row) else { return nil }
+        switch pick.target {
+        case let .mark(id): return page.annotations.first { ($0 as? MarkAnnotation)?.mark?.id == id }
+        case let .original(i):
+            let list = originals(on: page)
+            guard let order = reader.originalPositions(pick.row).firstIndex(of: i), list.indices.contains(order) else { return nil }
+            return list[order]
+        }
+    }
+
+    func hit(_ point: NSPoint, textMarks: Bool = false) -> Pick? {
+        guard let reader, reader.available(#selector(Reader.note)), let document,
+              let page = page(for: point, nearest: false) else { return nil }
+        let p = convert(point, to: page)
+        let row = document.index(for: page)
+        let slack = 4 / scaleFactor
+        for item in page.annotations.reversed() {
+            let near = item.bounds.insetBy(dx: -slack, dy: -slack)
+            guard near.contains(p) else { continue }
+            let type = item.type ?? ""
+            if ["Highlight", "Underline", "StrikeOut"].contains(type) != textMarks { continue }
+            // An unfilled rectangle should not block the page content inside it.
+            if type == "Square", (item as? MarkAnnotation)?.mark?.id != markID(picked),
+               item.bounds.insetBy(dx: 6 / scaleFactor, dy: 6 / scaleFactor).contains(p) { continue }
+            if let mark = (item as? MarkAnnotation)?.mark { return Pick(row: row, target: .mark(mark.id)) }
+            guard textMarks || ["Text", "FreeText", "Ink", "Square", "Circle", "Stamp"].contains(type),
+                  let i = position(of: item, row: row, page: page) else { continue }
+            return Pick(row: row, target: .original(i))
+        }
+        return nil
+    }
+
+    private func markID(_ pick: Pick?) -> UUID? {
+        if case let .mark(id)? = pick?.target { return id }
+        return nil
+    }
+
+    // Corners run counterclockwise from the lower left.
+    private func corners(_ r: CGRect) -> [CGPoint] {
+        [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+         CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
+    }
+
+    private var pickedFrame: CGRect? {
+        guard let picked, let page = document?.page(at: picked.row), let item = annotation(for: picked) else { return nil }
+        return convert(draggedRect ?? item.bounds, from: page)
+    }
+
+    // MARK: Mouse
+
+    override func mouseDown(with event: NSEvent) {
+        guard let reader else { super.mouseDown(with: event); return }
+        finishEditing()
+        window?.makeFirstResponder(self)
+        let point = convert(event.locationInWindow, from: nil)
+        pointer = point
+        if reader.tool == .select {
+            if let picked, let frame = pickedFrame, reader.mark(picked)?.resizable == true,
+               let corner = corners(frame.insetBy(dx: -3, dy: -3)).firstIndex(where: { hypot($0.x - point.x, $0.y - point.y) < 9 }) {
+                drag = .resize(frame, corner: corner)
+                return
+            }
+            if let pick = hit(point) {
+                picked = pick
+                if event.clickCount == 2 { editPicked() } else if let frame = pickedFrame { drag = .move(frame, point) }
+                return
+            }
+            picked = nil
+            trackText(event, from: point)
+            return
+        }
+        guard let page = page(for: point, nearest: false) else { return }
+        // Reopen text added earlier instead of stacking another box on it.
+        if reader.tool == .edit || reader.tool == .text, let pick = hit(point), reader.mark(pick)?.kind == .text {
+            picked = pick
+            editPicked()
+            return
+        }
+        switch reader.tool {
+        case .select: break
+        case .highlight, .underline, .strikeout: trackText(event, from: point)
+        case .text, .box: drag = .band(page, point)
+        case .pen: drag = .ink(page, [convert(point, to: page)])
+        case .edit: retype(at: point, on: page)
+        case .note: addNote(at: point, on: page)
+        case .sign: addSignature(at: point, on: page)
+        }
+    }
+
+    // PDFView may track the whole drag inside mouseDown or deliver separate events. Handle both.
+    private func trackText(_ event: NSEvent, from point: NSPoint) {
+        drag = .text(point)
+        super.mouseDown(with: event)
+        // With the button already up, PDFView has consumed the mouse-up and none will arrive here.
+        if NSEvent.pressedMouseButtons & 1 == 0 || currentSelection?.string?.isEmpty == false { finishText() }
+    }
+
+    private func finishText() {
+        guard case let .text(start)? = drag else { return }
+        drag = nil
+        guard let reader else { return }
+        if currentSelection?.string?.isEmpty == false {
+            if let kind = reader.tool.kind { reader.markText(kind) }
+        } else if reader.tool == .select, let pick = hit(start, textMarks: true) {
+            picked = pick
+        }
+        reader.refresh()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        pointer = point
+        switch drag {
+        case nil: super.mouseDragged(with: event)
+        case .text: super.mouseDragged(with: event)
+        case .band: break
+        case let .ink(page, points): drag = .ink(page, points + [convert(point, to: page)])
+        case let .move(frame, start):
+            guard hypot(point.x - start.x, point.y - start.y) > 2 || draggedRect != nil else { return }
+            preview(frame.offsetBy(dx: point.x - start.x, dy: point.y - start.y))
+        case let .resize(frame, corner): preview(resized(frame, corner, to: point))
+        }
+        overlay.needsDisplay = true
+    }
+
+    private func resized(_ frame: CGRect, _ corner: Int, to point: NSPoint) -> CGRect {
+        let fixed = corners(frame)[(corner + 2) % 4]
+        var w = max(12, abs(point.x - fixed.x))
+        var h = max(12, abs(point.y - fixed.y))
+        if let picked, let kind = reader?.mark(picked)?.kind, kind == .pen || kind == .signature {
+            let factor = max(w / max(1, frame.width), h / max(1, frame.height))
+            w = frame.width * factor
+            h = frame.height * factor
+        }
+        let right = corner == 1 || corner == 2
+        let top = corner == 2 || corner == 3
+        return CGRect(x: right ? fixed.x : fixed.x - w, y: top ? fixed.y : fixed.y - h, width: w, height: h)
+    }
+
+    private func preview(_ frame: CGRect) {
+        guard let picked, let page = document?.page(at: picked.row), let item = annotation(for: picked) else { return }
+        let rect = convert(frame, to: page)
+        draggedRect = rect
+        if var mark = (item as? MarkAnnotation)?.mark {
+            mark.rect = rect
+            if let popup = item.popup { page.removeAnnotation(popup) }
+            page.removeAnnotation(item)
+            page.addAnnotation(mark.annotation())
+        } else { item.bounds = rect }
+        annotationsChanged(on: page)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        pointer = point
+        guard let reader, let drag else { super.mouseUp(with: event); return }
+        if case .text = drag {
+            super.mouseUp(with: event)
+            finishText()
+            return
+        }
+        self.drag = nil
+        defer { overlay.needsDisplay = true }
+        switch drag {
+        case .text: break
+        case .move, .resize:
+            guard let picked, let rect = draggedRect, let page = document?.page(at: picked.row) else { return }
+            draggedRect = nil
+            var destination = picked.row
+            var final = rect
+            if case .move = drag, case .mark = picked.target, let other = self.page(for: point, nearest: false), other !== page {
+                final = convert(convert(rect, from: page), to: other)
+                destination = document!.index(for: other)
+            }
+            reader.setRect(picked, final, on: destination)
+        case let .band(page, start):
+            let frame = CGRect(x: min(start.x, point.x), y: min(start.y, point.y),
+                               width: abs(point.x - start.x), height: abs(point.y - start.y))
+            let dragged = frame.width > 12 && frame.height > 12
+            if reader.tool == .box {
+                guard dragged else { return }
+                var mark = reader.newMark(.box, rect: convert(frame, to: page))
+                mark.rect = mark.rect.intersection(page.bounds(for: .cropBox))
+                reader.insert(mark, row: document!.index(for: page))
+            } else { addText(dragged ? frame : nil, at: start, on: page) }
+        case let .ink(page, points):
+            guard points.count > 1 else { return }
+            let xs = points.map(\.x), ys = points.map(\.y)
+            let rect = CGRect(x: xs.min()!, y: ys.min()!, width: max(1, xs.max()! - xs.min()!),
+                              height: max(1, ys.max()! - ys.min()!))
+            var mark = reader.newMark(.pen, rect: rect)
+            mark.strokes = [points.map { CGPoint(x: ($0.x - rect.minX) / rect.width, y: ($0.y - rect.minY) / rect.height) }]
+            reader.insert(mark, row: document!.index(for: page), pick: false)
+        }
+    }
+
+    override func setCursorFor(_ area: PDFAreaOfInterest) {
+        guard let reader, let window else { super.setCursorFor(area); return }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        switch reader.tool {
+        case .select: if hit(point) != nil { NSCursor.openHand.set() } else { super.setCursorFor(area) }
+        case .highlight, .underline, .strikeout, .edit: NSCursor.iBeam.set()
+        default: NSCursor.crosshair.set()
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard event.modifierFlags.contains(.command) else { super.scrollWheel(with: event); return }
+        reader?.zoom(to: scaleFactor * pow(1.01, event.scrollingDeltaY), at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func magnify(with event: NSEvent) {
+        reader?.zoom(to: scaleFactor * (1 + event.magnification), at: convert(event.locationInWindow, from: nil))
+    }
+
+    // MARK: Keyboard
+
+    override func keyDown(with event: NSEvent) {
+        guard let reader else { super.keyDown(with: event); return }
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == 53 {
+            if picked != nil { picked = nil }
+            else if reader.tool != .select { reader.use(.select) }
+            else if reader.finding { reader.closeFind() }
+            return
+        }
+        if let picked {
+            let steps: [UInt16: CGPoint] = [123: CGPoint(x: -1, y: 0), 124: CGPoint(x: 1, y: 0),
+                                            125: CGPoint(x: 0, y: -1), 126: CGPoint(x: 0, y: 1)]
+            if event.keyCode == 51 || event.keyCode == 117, flags.isEmpty { reader.deletePicked(); return }
+            if event.keyCode == 36 { editPicked(); return }
+            if let step = steps[event.keyCode], flags.isSubset(of: .shift),
+               let page = document?.page(at: picked.row), let frame = pickedFrame {
+                let distance = (flags == .shift ? 10 : 1) * scaleFactor
+                reader.setRect(picked, convert(frame.offsetBy(dx: step.x * distance, dy: step.y * distance), to: page),
+                               on: picked.row)
+                return
+            }
+        }
+        guard flags.isEmpty else { super.keyDown(with: event); return }
+        switch event.keyCode {
+        case 123, 116: reader.previousPage()
+        case 124, 121: reader.nextPage()
+        case 115: reader.firstPage()
+        case 119: reader.lastPage()
+        default: super.keyDown(with: event)
+        }
+    }
+
+    // MARK: Adding and editing
+
+    private func addText(_ frame: CGRect?, at point: NSPoint, on page: PDFPage) {
+        guard let reader else { return }
+        var mark = reader.newMark(.text, rect: .zero)
+        mark.turn = (page.rotation % 360 + 360) % 360
+        let height = mark.textSize(width: 1000).height * scaleFactor
+        let start = frame ?? CGRect(x: point.x, y: point.y - height / 2, width: 60 * scaleFactor, height: height)
+        mark.rect = convert(start, to: page)
+        begin(Session(mark: mark, row: document!.index(for: page), minimumWidth: frame == nil ? 60 : nil))
+    }
+
+    private func retype(at point: NSPoint, on page: PDFPage) {
+        guard let reader, let line = page.selectionForLine(at: convert(point, to: page)),
+              let text = line.string?.trimmingCharacters(in: .newlines), !text.isEmpty else { NSSound.beep(); return }
+        let bounds = line.bounds(for: page)
+        let style = line.attributedString?.attributes(at: 0, effectiveRange: nil) ?? [:]
+        let font = style[.font] as? NSFont
+        var mark = reader.newMark(.text, rect: bounds.insetBy(dx: -Markup.textInset, dy: -Markup.textInset))
+        mark.turn = (page.rotation % 360 + 360) % 360
+        mark.text = text
+        mark.size = font?.pointSize ?? max(6, bounds.height / 1.2)
+        mark.font = font?.fontName ?? "Helvetica"
+        mark.color = (style[.foregroundColor] as? NSColor)?.usingColorSpace(.sRGB) ?? .black
+        mark.fill = paperColor(beside: bounds, on: page)
+        let width = mark.turn % 180 == 0 ? mark.rect.width : mark.rect.height
+        begin(Session(mark: mark, row: document!.index(for: page), covered: text, minimumWidth: width))
+    }
+
+    private func paperColor(beside rect: CGRect, on page: PDFPage) -> NSColor {
+        guard let copy = page.copy() as? PDFPage else { return .white }
+        copy.rotation = 0
+        let box = copy.bounds(for: .cropBox)
+        let image = copy.thumbnail(of: box.size, for: .cropBox)
+        guard let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data) else { return .white }
+        let x = Int((rect.minX - 3 - box.minX) / box.width * CGFloat(bitmap.pixelsWide))
+        let y = Int((box.maxY - rect.midY) / box.height * CGFloat(bitmap.pixelsHigh))
+        return bitmap.colorAt(x: min(max(0, x), bitmap.pixelsWide - 1), y: min(max(0, y), bitmap.pixelsHigh - 1))?
+            .usingColorSpace(.sRGB) ?? .white
+    }
+
+    private func addNote(at point: NSPoint, on page: PDFPage) {
+        guard let reader else { return }
+        let p = convert(point, to: page)
+        let mark = reader.newMark(.note, rect: reader.clamped(CGRect(x: p.x - 12, y: p.y - 12, width: 24, height: 24), to: page))
+        begin(Session(mark: mark, row: document!.index(for: page)))
+    }
+
+    private func addSignature(at point: NSPoint, on page: PDFPage) {
+        guard let reader else { return }
+        let size = CGSize(width: 162, height: 54)
+        let frame = CGRect(x: point.x - size.width * scaleFactor / 2, y: point.y - size.height * scaleFactor / 2,
+                           width: size.width * scaleFactor, height: size.height * scaleFactor)
+        var mark = reader.newMark(.signature, rect: reader.clamped(convert(frame, to: page), to: page))
+        let turn = (page.rotation % 360 + 360) % 360
+        mark.strokes = reader.signature.map { stroke in
+            stroke.map { p in
+                switch turn {
+                case 90: return CGPoint(x: 1 - p.y, y: p.x)
+                case 180: return CGPoint(x: 1 - p.x, y: 1 - p.y)
+                case 270: return CGPoint(x: p.y, y: 1 - p.x)
+                default: return p
+                }
+            }
+        }
+        reader.insert(mark, row: document!.index(for: page))
+    }
+
+    func editPicked() {
+        guard let picked, let reader else { return }
+        if let mark = reader.mark(picked) {
+            guard mark.kind == .text || mark.kind == .note else { return }
+            begin(Session(mark: mark, row: picked.row, original: mark))
+        } else if let text = annotation(for: picked)?.contents, !text.isEmpty {
+            showPopover(text, editable: false, row: picked.row, rect: annotation(for: picked)!.bounds)
+        }
+    }
+
+    private func begin(_ value: Session) {
+        finishEditing()
+        guard let page = document?.page(at: value.row) else { return }
+        picked = nil
+        session = value
+        if value.mark.kind == .note {
+            if value.original == nil { page.addAnnotation(value.mark.annotation()); annotationsChanged(on: page) }
+            showPopover(value.mark.text, editable: true, row: value.row, rect: value.mark.rect)
+            return
+        }
+        for item in page.annotations where (item as? MarkAnnotation)?.mark?.id == value.mark.id { page.removeAnnotation(item) }
+        annotationsChanged(on: page)
+        let text = PageText(frame: .zero)
+        text.isRichText = false
+        text.allowsUndo = true
+        text.delegate = self
+        text.finish = { [weak self] in self?.finishEditing() }
+        text.textContainer?.lineFragmentPadding = 0
+        text.isVerticallyResizable = false
+        text.drawsBackground = value.mark.fill != nil
+        text.backgroundColor = value.mark.fill ?? .clear
+        text.string = value.mark.text
+        text.setAccessibilityLabel("Text on page")
+        overlay.addSubview(text)
+        field = text
+        grow()
+        window?.makeFirstResponder(text)
+        if value.covered == nil { text.setSelectedRange(NSRange(location: (text.string as NSString).length, length: 0)) }
+        else { text.selectAll(nil) }
+        reader?.refresh()
+    }
+
+    private func showPopover(_ string: String, editable: Bool, row: Int, rect: CGRect) {
+        guard let page = document?.page(at: row) else { return }
+        let text = PageText(frame: NSRect(x: 0, y: 0, width: 230, height: 110))
+        text.isRichText = false
+        text.allowsUndo = true
+        text.isEditable = editable
+        text.font = .systemFont(ofSize: 13)
+        text.textContainerInset = NSSize(width: 8, height: 10)
+        text.drawsBackground = false
+        text.string = string
+        text.autoresizingMask = [.width]
+        text.finish = { [weak self] in self?.finishEditing() }
+        text.setAccessibilityLabel("Note text")
+        let scroll = NSScrollView(frame: text.frame)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.documentView = text
+        let controller = NSViewController()
+        controller.view = scroll
+        let popover = NSPopover()
+        popover.contentViewController = controller
+        popover.behavior = .transient
+        popover.animates = false
+        popover.delegate = self
+        self.popover = popover
+        field = text
+        popover.show(relativeTo: convert(rect, from: page), of: self, preferredEdge: .maxX)
+        text.window?.makeFirstResponder(text)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if notification.object as? NSPopover === popover { finishEditing() }
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard let field, session != nil else { return }
+        session!.mark.text = field.string
+        grow()
+    }
+
+    // Keep the upper left corner still while the box grows with its text.
+    private func grow() {
+        guard var value = session, value.mark.kind == .text, let page = document?.page(at: value.row) else { return }
+        let frame = convert(value.mark.rect, from: page)
+        let edge = convert(page.bounds(for: .cropBox), from: page).maxX
+        var width = frame.width / scaleFactor
+        if let least = value.minimumWidth {
+            width = max(least, min(value.mark.textSize(width: 100_000).width, max(least, (edge - frame.minX) / scaleFactor)))
+        }
+        let needed = value.mark.textSize(width: width).height
+        let height = value.minimumWidth == nil ? max(needed, frame.height / scaleFactor) : needed
+        value.mark.rect = convert(CGRect(x: frame.minX, y: frame.maxY - height * scaleFactor,
+                                         width: width * scaleFactor, height: height * scaleFactor), to: page)
+        session = value
+        placeField()
+    }
+
+    func placeField() {
+        guard popover == nil, let field, let value = session, let page = document?.page(at: value.row) else { return }
+        let style = value.mark.attributes(scale: scaleFactor)
+        field.font = style[.font] as? NSFont
+        field.textColor = value.mark.color
+        field.insertionPointColor = value.mark.color
+        field.textContainerInset = NSSize(width: Markup.textInset * scaleFactor, height: Markup.textInset * scaleFactor)
+        field.frame = convert(value.mark.rect, from: page)
+        overlay.needsDisplay = true
+    }
+
+    func restyle(_ change: (inout Markup) -> Void) {
+        guard session != nil else { return }
+        change(&session!.mark)
+        grow()
+        placeField()
+    }
+
+    func finishEditing() {
+        guard let text = field else { return }
+        let value = session
+        let open = popover
+        field = nil
+        session = nil
+        popover = nil
+        open?.close()
+        if text.window === window, window?.firstResponder === text { window?.makeFirstResponder(self) }
+        text.removeFromSuperview()
+        overlay.needsDisplay = true
+        guard let reader, var value else { return }
+        value.mark.text = text.string
+        let blank = text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let pick = Pick(row: value.row, target: .mark(value.mark.id))
+        if let original = value.original {
+            if blank { picked = pick; reader.deletePicked() }
+            else if original == value.mark { reader.sync(value.row) }
+            else { reader.replace(pick, with: value.mark) }
+        } else if (blank && value.covered == nil) || value.covered == text.string {
+            reader.sync(value.row)
+        } else {
+            reader.insert(value.mark, row: value.row)
+        }
+        // Retyping stays on so several lines can be fixed in a row.
+        if reader.tool != .edit { reader.tool = .select }
+        reader.refresh()
+    }
+
+    // MARK: Drawing
+
+    func drawOverlay() {
+        NSColor.ink.setStroke()
+        if let field, popover == nil {
+            NSBezierPath(rect: field.frame.insetBy(dx: -1.5, dy: -1.5)).stroke()
+        }
+        if let frame = pickedFrame {
+            let outline = frame.insetBy(dx: -3, dy: -3)
+            NSBezierPath(rect: outline).stroke()
+            if let picked, reader?.mark(picked)?.resizable == true {
+                for corner in corners(outline) {
+                    let handle = NSBezierPath(ovalIn: CGRect(x: corner.x - 4, y: corner.y - 4, width: 8, height: 8))
+                    NSColor.white.setFill()
+                    handle.fill()
+                    handle.lineWidth = 1.5
+                    handle.stroke()
+                }
+            }
+        }
+        switch drag {
+        case let .band(_, start)?:
+            let band = NSBezierPath(rect: CGRect(x: min(start.x, pointer.x), y: min(start.y, pointer.y),
+                                                 width: abs(start.x - pointer.x), height: abs(start.y - pointer.y)))
+            band.setLineDash([4, 3], count: 2, phase: 0)
+            band.stroke()
+        case let .ink(page, points)?:
+            guard let reader, points.count > 1 else { return }
+            let path = NSBezierPath()
+            path.lineWidth = reader.size(.pen) * scaleFactor
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            path.move(to: convert(points[0], from: page))
+            for p in points.dropFirst() { path.line(to: convert(p, from: page)) }
+            reader.color(.pen).setStroke()
+            path.stroke()
+        default: break
+        }
+    }
+}

@@ -10,18 +10,35 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let view = DocumentView()
     let rail = Rail()
     let railBox = Surface()
-    let bar = Surface()
+    let header = Surface()
+    let ribbon = Ribbon()
+    let status = Surface()
+    let styleBar = StyleBar()
+    let styleLabel = NSTextField(labelWithString: "")
+    let sizeLabel = NSTextField(labelWithString: "")
+    let slider = NSSlider()
+    var swatches = [Swatch]()
+    var tabs = [ToolButton]()
+    var tab = Tab.home
+    var overflow = [Selector]()
     let findBar = Surface()
     let welcome = NSStackView()
-    var buttons = [Selector: NSButton]()
+    var buttons = [Selector: ToolButton]()
     let export = NSButton(title: "Export…", target: nil, action: nil)
     let pageField = NSTextField()
     let total = NSTextField(labelWithString: "")
-    let scale = NSTextField(labelWithString: "")
     let search = NSSearchField()
     let resultLabel = NSTextField(labelWithString: "")
-    var placement: Placement?
-    let prompt = NSTextField(labelWithString: "")
+    enum FitMode { case width, page, none }
+    static let minScale: CGFloat = 0.1
+    static let maxScale: CGFloat = 8
+    static let steps: [CGFloat] = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 8]
+    var fitMode = FitMode.width
+    var tool = Tool.select
+    var colors = [Markup.Kind: NSColor]()
+    var sizes = [Markup.Kind: CGFloat]()
+    var textFont = "Helvetica"
+    var signature = [[CGPoint]]()
     var showRail = true
     var finding = false
     var matches = [PDFSelection]()
@@ -34,6 +51,8 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var history = [Plan]()
     var future = [Plan]()
     var name = "Weaver"
+    var ready = false
+    var launchURL: URL?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
@@ -48,9 +67,17 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(searchEnded),
                                                name: .PDFDocumentDidEndFind, object: nil)
         refresh()
-        if arguments == ["--ui-test"] { uiTest(); exit(0) }
+        if arguments == ["--ui-test"] { ready = true; uiTest(); exit(0) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        ready = true
+        if let url = launchURL { _ = open(url) }
+    }
+
+    // Finder can deliver a file before the window exists.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first(where: \.isFileURL) else { return }
+        if ready { _ = open(url) } else { launchURL = url }
     }
 
     func windowDidResize(_ notification: Notification) { root.needsLayout = true }
@@ -67,11 +94,25 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for (action, button) in buttons {
             button.isEnabled = available(action)
         }
-        buttons[#selector(toggleRail)]?.contentTintColor = showRail ? .ink : .secondaryLabelColor
-        buttons[#selector(find)]?.contentTintColor = finding ? .ink : .labelColor
+        let tools: [Selector: Tool] = [#selector(selectTool): .select, #selector(editTool): .edit, #selector(textTool): .text,
+                                       #selector(highlight): .highlight, #selector(underline): .underline,
+                                       #selector(strikeout): .strikeout, #selector(note): .note, #selector(penTool): .pen,
+                                       #selector(boxTool): .box, #selector(sign): .sign]
+        let modes: [Selector: Bool] = [#selector(toggleRail): showRail, #selector(find): finding,
+                                       #selector(fit): fitMode == .page, #selector(fitWidth): fitMode == .width]
+        for (action, button) in buttons {
+            button.active = modes[action] ?? (tools[action] == tool)
+            button.contentTintColor = button.active ? .ink : .labelColor
+        }
+        for button in tabs {
+            button.active = button.tag == tab.rawValue
+            button.contentTintColor = button.active ? .ink : .muted
+        }
         if pageField.currentEditor() == nil { pageField.integerValue = index + 1 }
         total.stringValue = "/ \(plan.pages.count)"
-        scale.stringValue = "\(Int((view.scaleFactor * 100).rounded()))%"
+        buttons[#selector(zoomMenu)]?.title = "\(Int((view.scaleFactor * 100).rounded()))%"
+        slider.doubleValue = log2(Double(max(Self.minScale, view.scaleFactor)))
+        view.overlay.needsDisplay = true
         root.needsLayout = true
     }
 
@@ -82,6 +123,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func canDiscard() -> Bool {
+        view.finishEditing()
         guard window.isDocumentEdited else { return true }
         let alert = NSAlert()
         alert.messageText = "Discard unexported changes?"
@@ -114,7 +156,16 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func load(_ pdf: PDFDocument, _ url: URL) {
-        placement = nil
+        // Marks are drawn on the visible pages and must never reach the source, so open it twice.
+        // PDFDocument.copy() shares its pages.
+        guard let shown = pdf.documentURL.flatMap(PDFDocument.init(url:))
+                ?? pdf.dataRepresentation().flatMap(PDFDocument.init(data:)), shown.pageCount == pdf.pageCount else {
+            warn("Could not read every page.")
+            return
+        }
+        view.finishEditing()
+        view.picked = nil
+        tool = .select
         closeFind()
         source = pdf
         name = url.lastPathComponent
@@ -123,12 +174,16 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         history = []
         future = []
         rail.display(nil)
-        display(pdf)
+        display(shown)
+        fitMode = .width
         root.needsLayout = true
         root.layoutSubtreeIfNeeded()
         window.makeFirstResponder(view)
         rail.display(view.document)
-        view.autoScales = true
+        applyFit()
+        // PDFKit otherwise picks the page nearest the center when several fit on screen.
+        view.layoutDocumentView()
+        if let first = view.document?.page(at: 0) { view.go(to: first) }
         window.isDocumentEdited = false
         refresh()
     }
@@ -148,10 +203,27 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
             warn("This document does not allow page changes.")
             return
         }
+        view.finishEditing()
         plan.selection = index
         var next = plan
         if let action {
-            guard next.apply(action, at: index) else { return }
+            let rows = targets
+            switch action {
+            case .earlier: move(rows, to: max(0, rows.first! - 1)); return
+            case .later: move(rows, to: min(plan.pages.count, rows.last! + 2)); return
+            case .rotate, .remove:
+                // Go backwards so removals do not shift the rows still to come.
+                for row in rows.reversed() {
+                    guard next.apply(action, at: row) else { return }
+                }
+            }
+            if action == .rotate {
+                next.selection = index
+                commit(next)
+                rail.select(rows)
+                refresh()
+                return
+            }
         } else {
             guard let prior = back ? history.last : future.last else { return }
             next = prior
@@ -160,7 +232,10 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func commit(_ next: Plan, undoing: Bool? = nil) {
-        guard let pdf = source, let result = next.render(pdf) else {
+        guard let pdf = source else { return }
+        let marksOnly = next.pages == plan.pages && next.edits == plan.edits && next.additions == plan.additions
+        let rebuilt = marksOnly ? nil : next.render(pdf)
+        guard marksOnly || rebuilt != nil else {
             warn("Could not copy every page.")
             return
         }
@@ -170,37 +245,68 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case true: future.append(plan); history.removeLast()
         case false: history.append(plan); future.removeLast()
         }
-        rail.display(nil)
-        placement = nil
+        let last = plan
         plan = next
         if undoing == nil { plan.revision = UUID() }
-        resetSearch()
-        display(result)
-        view.go(to: result.page(at: next.selection)!)
-        rail.display(view.document)
-        if finding { runSearch() }
+        if let rebuilt {
+            replaceDocument(rebuilt, after: last)
+        } else {
+            let changed = plan.pages.indices.filter { last.marks[plan.pages[$0] / 4] != plan.marks[plan.pages[$0] / 4] }
+            changed.forEach(sync)
+            if let picked = view.picked, mark(picked) == nil { view.picked = nil }
+            let visible = view.visiblePages.compactMap { view.document?.index(for: $0) }
+            if undoing != nil, let first = changed.first, !changed.contains(where: visible.contains) { navigate(first) }
+        }
         window.isDocumentEdited = plan.revision != cleanRevision
         refresh()
     }
+    var targets: IndexSet {
+        showRail && !rail.selection.isEmpty ? rail.selection : IndexSet(integer: index)
+    }
+
+    func move(_ rows: IndexSet, to gap: Int) {
+        guard source?.allowsDocumentAssembly == true else { return }
+        var next = plan
+        guard next.move(rows, to: gap) else { return }
+        commit(next)
+        rail.select(IndexSet(integersIn: next.selection..<(next.selection + rows.count)))
+        refresh()
+    }
+    // Swapping the document resets PDFView, so put zoom and position back.
+    private func replaceDocument(_ document: PDFDocument, after last: Plan) {
+        let middle = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let anchor = view.page(for: middle, nearest: true).map { (view.document!.index(for: $0), view.convert(middle, to: $0)) }
+        let scale = view.scaleFactor
+        view.picked = nil
+        rail.display(nil)
+        resetSearch()
+        display(document)
+        if fitMode == .none { view.scaleFactor = scale } else { applyFit() }
+        view.layoutDocumentView()
+        view.go(to: document.page(at: plan.selection)!)
+        if last.pages == plan.pages, let (row, point) = anchor, let page = document.page(at: row) {
+            scroll(page, point, to: middle)
+        }
+        rail.display(view.document)
+        if finding { runSearch() }
+    }
+
     @objc func earlier() { change(.earlier) }
     @objc func later() { change(.later) }
     @objc func rotate() { change(.rotate) }
     @objc func removePage() { change(.remove) }
-    @objc func undo() { change(back: true) }
+    @objc func undo() { view.finishEditing(); if !history.isEmpty { change(back: true) } }
     @objc func menuUndo() {
         if let text = window.firstResponder as? NSTextView { text.undoManager?.undo() }
         else { undo() }
     }
-    @objc func redo() { change() }
+    @objc func redo() { view.finishEditing(); if !future.isEmpty { change() } }
     @objc func menuRedo() {
         if let text = window.firstResponder as? NSTextView { text.undoManager?.redo() }
         else { redo() }
     }
-    @objc func smaller() { view.zoomOut(nil) }
-    @objc func larger() { view.zoomIn(nil) }
-    @objc func fit() { view.autoScales = true }
-
     @objc func exportCopy() {
+        view.finishEditing()
         guard let doc = view.document else { return }
         if save(doc, suffix: "Weaver") {
             cleanRevision = plan.revision

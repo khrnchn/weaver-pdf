@@ -35,11 +35,47 @@ final class ThumbnailCell: NSTableCellView {
         preview.layer?.borderColor = (emphasized ? NSColor.ink : NSColor.separatorColor).cgColor
         number.textColor = emphasized ? .ink : .muted
     }
-    var emphasized = false { didSet { updateBorder() } }
+    var focused = false { didSet { needsDisplay = true } }
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard emphasized && focused else { return }
+        NSColor.ink.withAlphaComponent(0.18).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 1), xRadius: 8, yRadius: 8).fill()
+    }
+    var emphasized = false { didSet { updateBorder(); needsDisplay = true } }
+}
+
+final class PageTable: NSTableView {
+    var focused = false {
+        didSet {
+            enumerateAvailableRowViews { row, _ in
+                (row.view(atColumn: 0) as? ThumbnailCell)?.focused = self.focused
+            }
+        }
+    }
+    override func keyDown(with event: NSEvent) {
+        let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        guard plain, event.keyCode == 51 || event.keyCode == 117, let reader = (delegate as? Rail)?.reader else {
+            super.keyDown(with: event)
+            return
+        }
+        if reader.available(#selector(Reader.removePage)) { reader.removePage() } else { NSSound.beep() }
+    }
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        focused = true
+        return true
+    }
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        focused = false
+        return true
+    }
 }
 
 final class Rail: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
-    let table = NSTableView()
+    static let pageType = NSPasteboard.PasteboardType("local.weaver.page")
+    let table = PageTable()
     private var document: PDFDocument?
     private var syncing = false
     private let cache = NSCache<NSNumber, NSImage>()
@@ -64,7 +100,8 @@ final class Rail: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.autoresizingMask = [.width]
         table.setAccessibilityLabel("Pages")
-        table.toolTip = "Shift-click or ⌘-click pages to extract them together."
+        table.registerForDraggedTypes([Self.pageType])
+        table.toolTip = "Drag pages to reorder them. Shift-click or ⌘-click pages to extract them together."
         table.dataSource = self
         table.delegate = self
         documentView = table
@@ -104,16 +141,52 @@ final class Rail: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         cell.number.stringValue = String(row + 1)
         cell.setAccessibilityLabel("Page \(row + 1)")
         cell.emphasized = selection.contains(row)
+        cell.focused = table.focused
         cell.needsLayout = true
         return cell
+    }
+
+    func redraw(_ rows: IndexSet) {
+        for row in rows { cache.removeObject(forKey: NSNumber(value: row)) }
+        table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
+    }
+
+    func select(_ rows: IndexSet) {
+        syncing = true
+        table.selectRowIndexes(rows, byExtendingSelection: false)
+        syncing = false
+    }
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard reader?.source?.allowsDocumentAssembly == true else { return nil }
+        let item = NSPasteboardItem()
+        item.setString(String(row), forType: Self.pageType)
+        return item
+    }
+
+    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                   proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+        guard info.draggingSource as? NSTableView === table else { return [] }
+        table.setDropRow(row, dropOperation: .above)
+        return .move
+    }
+
+    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+                   dropOperation: NSTableView.DropOperation) -> Bool {
+        let items = info.draggingPasteboard.pasteboardItems ?? []
+        let rows = IndexSet(items.compactMap { $0.string(forType: Self.pageType).flatMap(Int.init) })
+        guard !rows.isEmpty else { return false }
+        // The move reloads this table, so let the drag session finish first.
+        DispatchQueue.main.async { [weak self] in self?.reader?.move(rows, to: row) }
+        return true
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         table.enumerateAvailableRowViews { row, index in
             (row.view(atColumn: 0) as? ThumbnailCell)?.emphasized = self.selection.contains(index)
         }
-        guard !syncing, selection.count == 1, let row = selection.first,
-              let page = document?.page(at: row) else { return }
-        reader?.view.go(to: page)
+        guard !syncing, let reader, let row = selection.first, let page = document?.page(at: row) else { return }
+        if !selection.contains(reader.index) || selection.count == 1 { reader.view.go(to: page) }
+        reader.refresh()
     }
 }
