@@ -51,7 +51,7 @@ If a PDF needs a password, Weaver asks for it and does not store it. Tick **Requ
 
 Drag thumbnails to reorder pages. Shift-click a range or ⌘-click individual thumbnails to move or extract them together in document order. File → Split Before Selected Pages starts a new numbered file at each selected page. With the rail hidden, these commands use the current page. Move, Rotate and Remove act on the same selection, and each undoes in one step. Press Delete in the rail to remove the selected pages. Tools that do not fit in a narrow window move into More.
 
-Use **Select** to fill PDF form fields. Click a field, or press Tab and Shift-Tab to move through text, checkboxes, radio buttons and dropdowns in the order the file lists them. Space checks a box or picks a button, and opens a dropdown. Required fields that are still empty have a red outline, and the export panel lists them. Fields that share a name fill in together.
+Use **Select** to fill PDF form fields. Click a field, or press Tab and Shift-Tab to move through text, checkboxes, radio buttons and dropdowns in the order the file lists them. Space checks a box or picks a button, and opens a dropdown. When a field is full, Weaver says so and stops adding letters. Required fields that are still empty have a red outline, and the export panel lists them. Fields that share a name fill in together.
 
 Values survive export, printing, page edits, extraction and splitting. Weaver also corrects how PDFKit saves checkboxes and radio buttons, so other apps show the same choices. It does not run calculations or scripts, so check the resulting PDF before submitting a form that relies on them.
 
@@ -111,7 +111,7 @@ weaver=.build/Weaver.app/Contents/MacOS/Weaver
 
 ## Limits and verification
 
-Work on copies of simple documents. Bookmarks, links between pages, and the title and author survive page edits. A bookmark is dropped when its page is removed. Rebuilding pages can still lose attachments, custom metadata, advanced form behavior and digital signatures. The command line and local server cannot open files that need a password. Search requires selectable text, so use Read Scans first on a scan. Rendering, image conversion and compression can block the UI on large inputs.
+Work on copies of simple documents. Bookmarks, links between pages, and the title and author survive page edits. A bookmark is dropped when its page is removed. Exported copies lose attachments and digital signatures, and the export panel tells you when a file has them. Custom metadata and advanced form behavior can be lost too. The command line and local server cannot open files that need a password. Search requires selectable text, so use Read Scans first on a scan. Rendering, image conversion and compression can block the UI on large inputs.
 
 `make test` checks Blood, generated PDF round trips, source preservation, export safety, utilities, automation, AppKit layout, key events and markup. Use `WEAVER_CAPTURE=1 make test` to write local light and dark captures and a generated markup sample under `.build`.
 
