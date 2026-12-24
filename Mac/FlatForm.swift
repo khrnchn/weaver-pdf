@@ -6,18 +6,15 @@ struct PageRules {
     var level = [Edge]()      // Horizontal, at a height.
     var upright = [Edge]()    // Vertical, at a distance from the left.
 
-    mutating func add(_ a: CGPoint, _ b: CGPoint) {
-        if abs(a.y - b.y) < 0.5 { level.append(Edge(at: (a.y + b.y) / 2, from: min(a.x, b.x), to: max(a.x, b.x))) }
-        else if abs(a.x - b.x) < 0.5 { upright.append(Edge(at: (a.x + b.x) / 2, from: min(a.y, b.y), to: max(a.y, b.y))) }
-    }
-
-    mutating func add(_ rect: CGRect) {
-        let r = rect.standardized
-        // A thin filled rectangle is how many apps draw a rule.
-        if r.height < 3 { add(CGPoint(x: r.minX, y: r.midY), CGPoint(x: r.maxX, y: r.midY)); return }
-        if r.width < 3 { add(CGPoint(x: r.midX, y: r.minY), CGPoint(x: r.midX, y: r.maxY)); return }
-        let corners = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
-        for i in 0..<4 { add(corners[i], corners[(i + 1) % 4]) }
+    init(_ page: Data? = nil) {
+        guard let page else { return }
+        var count: UInt64 = 0, flat: UInt64 = 0
+        let bytes = page.withUnsafeBytes { weaver_rules($0.bindMemory(to: UInt8.self).baseAddress, $0.count, &count, &flat) }
+        defer { free(bytes) }
+        guard blood_last_trap_code() == 0, let bytes else { return }
+        let edges = UnsafeRawBufferPointer(start: bytes, count: Int(count)).bindMemory(to: Edge.self)
+        level = Array(edges.prefix(Int(flat)))
+        upright = Array(edges.dropFirst(Int(flat)))
     }
 }
 
@@ -30,8 +27,7 @@ extension DocumentView {
             let single = PDFDocument()
             _ = origin.annotations.count
             if let copy = origin.copy() as? PDFPage { single.insert(copy, at: 0) }
-            let scan = single.dataRepresentation().flatMap { try? PageFile($0) }.flatMap { try? PageTextScan($0) }
-            rules = (origin, scan?.rules ?? PageRules())
+            rules = (origin, PageRules(single.dataRepresentation()))
         }
         return rules!.rules
     }
