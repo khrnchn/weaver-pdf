@@ -138,39 +138,66 @@ fn rewrite(mut file: core.pdf.File, fields: [Field], text: [u8], singles: [u8], 
         }
         let .Some(number) = entries[i] else { continue }
         let node = file.head(number)
-        let state = core.pdf.Node.Name(file.text(states[i]))
-        if lone_drawing(file, node) is .Some(drawing) {
+        let own = on_state(file, node)
+        let lone = lone_drawing(file, node)
+        if lone is .Some(drawing) {
             let looks: Vec<core.pdf.Entry> = []
             if untouched is .Some(single) && button_at(twins, field) is .Some(twin) {
+                if own is .None { own = on_state(single, single.head(twin)) }
                 for pair in single.pairs(drawings(single, single.head(twin))) {
                     if pair.value is .Ref(look) {
-                        let key = file.text(single.view(pair.key))
+                        // PDFKit can spell the checked state another way in the untouched page.
+                        let off = std.bytes.eq(single.view(pair.key), "Off")
+                        let key = if !off && own is .Some(name) { file.text(name) } else { file.text(single.view(pair.key)) }
                         looks.push(core.pdf.Entry { key, value: .Ref(file.add(look, single)) })
                     }
                 }
             }
-            if state is .Name(key) { looks.push(core.pdf.Entry { key, value: .Ref(drawing) }) }
+            if field.filled && own is .Some(name) { states[i] = name }
+            looks.push(core.pdf.Entry { key: file.text(states[i]), value: .Ref(drawing) })
             let both = file.dict(mut looks)
             node = file.set(node, "AP", file.set(.None, "N", both))
-        }
-        node = file.set(node, "AS", state)
-        node = file.set(node, "V", .None)
+        } else if field.filled && own is .Some(name) { states[i] = name }
+        node = file.set(node, "AS", .Name(file.text(states[i])))
+        file.put(number, file.set(node, "V", .None))
+    }
+    for i in 0..fields.len() {
+        let .Some(number) = entries[i] else { continue }
         // A group keeps its value on the shared parent, and can have buttons on several pages. Otherwise each button
         // repeats the value of the buttons with its name on the page.
         let value = Option<core.pdf.Node>.None
         for k in 0..fields.len() {
             if !fields[k].filled { continue }
             let related = parents[k] is .Some(a) && parents[i] is .Some(b) && a == b
-            if related || fields[k].page == field.page && same(names[k], names[i]) {
+            if related || fields[k].page == fields[i].page && same(names[k], names[i]) {
                 value = .Some(.Name(file.text(states[k])))
                 break
             }
         }
         let shown = value ?? .Name(file.text(std.bytes.of_str("Off")))
-        if parents[i] is .Some(parent) { file.put(parent, file.set(file.head(parent), "V", shown)) } else { node = file.set(node, "V", shown) }
-        file.put(number, node)
+        let holder = parents[i] ?? number
+        file.put(holder, file.set(file.head(holder), "V", shown))
     }
     true
+}
+
+// The name of a button's checked state, as the file spells it. PDFKit gives it as text, and a name can hold bytes
+// that are not text. Pressed drawings use the same names, and PDFKit leaves those alone.
+fn on_state(file: core.pdf.File, node: core.pdf.Node) -> Option<Vec<u8>> {
+    let looks = file.resolve(file.get(node, "AP"))
+    for kind in ["N", "D"] {
+        let list = file.get(looks, kind)
+        if list is .Ref(number) && file.index(number) is .Some(i) && file.objects[i].stream is .Some(_) { continue }
+        let found = Option<Vec<u8>>.None
+        let count: u64 = 0
+        for pair in file.pairs(file.resolve(list)) {
+            if std.bytes.eq(file.view(pair.key), "Off") { continue }
+            found = .Some(file.view(pair.key).to_vec())
+            count += 1
+        }
+        if count == 1 { return found }
+    }
+    .None
 }
 
 fn same(a: Option<Vec<u8>>, b: Option<Vec<u8>>) -> bool {
@@ -391,6 +418,23 @@ test "a state with an accent names its own drawing" {
     let looks = drawings(file, file.head(4))
     assert file.is_name(file.get(file.head(4), "AS"), "caf\u{e9}")
     assert file.pairs(looks).len() == 2 && file.get(looks, "caf\u{e9}") is .Ref(5)
+}
+
+test "a state whose name is not text keeps its bytes for the whole group" {
+    let drawing = "<<>>\nstream\non\nendstream"
+    let file = core.pdf.parse(core.pdf.sample(["<</Pages 2 0 R>>", "<</Kids[3 0 R 4 0 R]>>", "<</Type/Page/Annots[6 0 R]>>", "<</Type/Page/Annots[7 0 R]>>",
+        "<</FT/Btn/T(A)>>", "<</Parent 5 0 R/Rect[0 0 9 9]/AP<</N<</1m#20#85 8 0 R>>>>>>",
+        "<</Parent 5 0 R/Rect[0 0 9 9]/AP<</N 8 0 R/D<</Off 8 0 R/1m#20#85 8 0 R>>>>>>", drawing.clone()], "<</Root 1 0 R>>"))?
+    let single = core.pdf.sample(["<</Pages 2 0 R>>", "<</Kids[3 0 R]>>", "<</Type/Page/Annots[4 0 R]>>",
+        "<</FT/Btn/Rect[0 0 9 9]/AP<</N<</1m#20#c2#85 5 0 R/Off 5 0 R>>>>>>", drawing], "<</Root 1 0 R>>")
+    let sizes: Vec<u64> = [0, single.len()]
+    let field = Field { page: 0, x: 0.0, y: 0.0, name: 1, state: 5, filled: true, required: false }
+    assert rewrite(mut file, [field, Field { page: 1, ..field }], "A1m \u{85}A1m \u{85}", single, mut sizes, true)?
+    let name = b"1m \x85"
+    for number in [6u64, 7] { assert file.is_name(file.get(file.head(number), "AS"), name) }
+    assert file.is_name(file.get(file.head(5), "V"), name)
+    let looks = drawings(file, file.head(7))
+    assert file.pairs(looks).len() == 2 && file.get(looks, name) is .Ref(8)
 }
 
 test "a group with buttons on two pages keeps its value" {
