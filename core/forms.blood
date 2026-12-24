@@ -370,6 +370,20 @@ test "changed buttons get names, both drawings and one group value" {
     assert again.is_name(again.get(again.head(4), "V"), "Small")
 }
 
+test "a state with an accent names its own drawing" {
+    let widget = "<</FT/Btn/T(A)/Rect[0 0 9 9]/AS/Off/AP<</N 5 0 R>>>>"
+    let drawing = "<<>>\nstream\non\nendstream"
+    let file = core.pdf.parse(core.pdf.sample(["<</Pages 2 0 R>>", "<</Kids[3 0 R]>>", "<</Type/Page/Annots[4 0 R]>>", widget, drawing.clone()], "<</Root 1 0 R>>"))?
+    let single = core.pdf.sample(["<</Pages 2 0 R>>", "<</Kids[3 0 R]>>", "<</Type/Page/Annots[4 0 R]>>",
+        "<</FT/Btn/Rect[0 0 9 9]/AP<</N<</caf#c3#a9 5 0 R/Off 5 0 R>>>>>>", drawing], "<</Root 1 0 R>>")
+    let sizes: Vec<u64> = [single.len()]
+    let field = Field { page: 0, x: 0.0, y: 0.0, name: 1, state: 5, filled: true, required: false }
+    assert rewrite(mut file, [field], "Acaf\u{e9}", single, mut sizes, true)?
+    let looks = drawings(file, file.head(4))
+    assert file.is_name(file.get(file.head(4), "AS"), "caf\u{e9}")
+    assert file.pairs(looks).len() == 2 && file.get(looks, "caf\u{e9}") is .Ref(5)
+}
+
 test "a page that is not available leaves one drawing" {
     for single in ["", "damaged"] {
         let file = core.pdf.parse(copied_form())?

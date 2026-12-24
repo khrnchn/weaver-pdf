@@ -111,10 +111,8 @@ fn read(mut file: File, mut lexer: Lexer, depth: u64) -> Node fails { TextProble
     let at = if first == '/' { start + 1 } else { start }
     let begin = at
     let escaped = false
-    let plain = true
     while at < src.len() && KINDS[src[at].to_u64()] == 0 {
         if src[at] == '#' { escaped = true }
-        if src[at] >= 128 { plain = false }
         at += 1
     }
     lexer.at = at
@@ -129,12 +127,9 @@ fn read(mut file: File, mut lexer: Lexer, depth: u64) -> Node fails { TextProble
         }
     }
     let span = Span { start: begin, len: at - begin }
-    if !plain && !std.bytes.is_valid_utf8(src[begin..at]) {
-        span = file.text(std.text.from_utf8_lossy(src[begin..at]))
-    }
     if first != '/' { return .Word(span) }
     if escaped {
-        // An escape stands for a character of that code, so 128 and up take two bytes here.
+        // An escape stands for one byte, so a name need not be valid text.
         let name: Vec<u8> = []
         let raw = file.view(span)
         let i: u64 = 0
@@ -142,7 +137,7 @@ fn read(mut file: File, mut lexer: Lexer, depth: u64) -> Node fails { TextProble
             let high = if raw[i] == '#' && i + 2 < raw.len() { std.enc.HEX_VALUES[raw[i + 1].to_u64()] } else { 255 }
             let low = if high < 16 { std.enc.HEX_VALUES[raw[i + 2].to_u64()] } else { 255 }
             if low < 16 {
-                let _ = name.push_scalar((high * 16 + low).to_u32())
+                name.push(high * 16 + low)
                 i += 3
             } else {
                 name.push(raw[i])
@@ -659,11 +654,22 @@ test "values read and write back in one regular form" {
     assert echo("<</B 2/A 1/B[3 0 R]>>")? == "<</A 1 /B [3 0 R]>>"
     assert echo("/A#20B#2F#zz#4")? == "/A#20B#2F#23zz#234"
     assert echo("/caf\u{e9}")? == "/caf#C3#A9"
-    assert echo("/caf#E9")? == "/caf#C3#A9"
+    assert echo("/caf#C3#A9")? == "/caf#C3#A9"
+    assert echo("/caf#e9#00#FF")? == "/caf#E9#00#FF"
     assert echo("-")? == "-"
     assert echo("1e999")? == "1e999"
     assert echo("0x10")? == "0x10"
     assert echo(")")? == ")"
+}
+
+test "bytes that are not text stay as they are" {
+    let file = File {}
+    let span = file.text(b"[/caf\xE9 caf\xE9]")
+    let lexer = Lexer { at: 0, end: span.len }
+    let node = file.next(mut lexer)?
+    let out = std.bytes.Bytes.new()
+    file.push_node(mut out, node)
+    assert std.bytes.eq(out, b"[/caf#E9 caf\xE9]")
 }
 
 test "unfinished values end with the input" {
