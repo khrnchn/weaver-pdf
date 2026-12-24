@@ -8,6 +8,7 @@ struct Plan {
     var marks = [UInt64: [Markup]]()
     // Changes to annotations already in a source page, by position. A null rect deletes one.
     var edits = [UInt64: [Int: CGRect]]()
+    var forms = [UInt64: [FormValue]]()
     var revision = UUID()
     var additions = [PDFDocument]()
     private var sourceCount: Int
@@ -106,6 +107,7 @@ struct Plan {
                 if let popup = originals[i].popup { page.removeAnnotation(popup) }
                 page.removeAnnotation(originals[i])
             }
+            if let fields = forms[entry / 4], !page.restoreFields(fields) { return nil }
             for mark in marks[entry / 4] ?? [] { page.addAnnotation(mark.annotation()) }
         }
         return output

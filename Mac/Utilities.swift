@@ -67,8 +67,11 @@ struct PDFOutput {
             guard let page = check.page(at: i), !page.bounds(for: .mediaBox).isEmpty else {
                 throw FileProblem.verification
             }
+            guard let source = doc.page(at: i), source.formValues == page.formValues else {
+                throw FileProblem.verification
+            }
             if compress {
-                guard let source = doc.page(at: i), source.rotation == page.rotation,
+                guard source.rotation == page.rotation,
                       source.string == page.string,
                       source.annotations.filter({ $0.type != "Popup" }).count ==
                         page.annotations.filter({ $0.type != "Popup" }).count else { throw FileProblem.verification }
@@ -132,6 +135,7 @@ extension Reader {
 
     @objc func compressCopy() {
         view.finishEditing()
+        captureForms()
         guard let doc = view.document else { return }
         _ = save(doc, suffix: "Compressed", compress: true)
     }

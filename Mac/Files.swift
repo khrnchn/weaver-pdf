@@ -22,6 +22,7 @@ extension Reader {
 
     @objc func extract() {
         view.finishEditing()
+        captureForms()
         guard let source, source.allowsDocumentAssembly else { return }
         let rows = targets
         guard let subset = plan.extracting(rows), let doc = subset.render(source) else {
@@ -33,6 +34,7 @@ extension Reader {
 
     @objc func splitCopy() {
         view.finishEditing()
+        captureForms()
         guard let source, source.allowsDocumentAssembly else { return }
         var starts = targets
         starts.remove(0)
@@ -52,6 +54,7 @@ extension Reader {
 
     @objc func printPages() {
         view.finishEditing()
+        captureForms()
         guard available(#selector(printPages)) else { return }
         guard let job = printJob() else {
             warn("Could not prepare this document for printing.")

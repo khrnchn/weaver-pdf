@@ -129,6 +129,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func canDiscard() -> Bool {
         view.finishEditing()
+        captureForms()
         guard window.isDocumentEdited else { return true }
         let alert = NSAlert()
         alert.messageText = "Discard unexported changes?"
@@ -239,6 +240,14 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func commit(_ next: Plan, undoing: Bool? = nil) {
         guard let pdf = source else { return }
         let marksOnly = next.pages == plan.pages && next.edits == plan.edits && next.additions == plan.additions
+        var next = next
+        if !marksOnly { captureForms() }
+        // Page history must not undo native form typing on surviving source pages.
+        let ids = Set(next.pages.map { $0 / 4 })
+        for (id, values) in plan.forms where ids.contains(id) {
+            if next.forms[id] != values { next.revision = UUID() }
+            next.forms[id] = values
+        }
         let rebuilt = marksOnly ? nil : next.render(pdf)
         guard marksOnly || rebuilt != nil else {
             warn("Could not copy every page.")
@@ -312,6 +321,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc func exportCopy() {
         view.finishEditing()
+        captureForms()
         guard let doc = view.document else { return }
         if save(doc, suffix: "Weaver") {
             cleanRevision = plan.revision

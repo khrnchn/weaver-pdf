@@ -210,6 +210,7 @@ extension Reader {
         shortPageTest()
         focusTest()
         printTest()
+        formTest()
         print("PASS: window layout, appearance modes, rotate, undo and redo")
     }
 }
@@ -737,4 +738,52 @@ func utilityTests() throws {
     let rotated = PDFDocument(url: directory.appendingPathComponent("rotated.pdf"))!
     precondition(rotated.page(at: 0)!.rotation == 90)
     print("PASS: CLI and MCP operations, invalid pages, path limits and existing outputs")
+}
+
+extension Reader {
+    func formTest() {
+        let blank = samplePDF(["Application", "Second"])
+        let page = blank.page(at: 0)!
+        let text = PDFAnnotation(bounds: CGRect(x: 40, y: 410, width: 180, height: 30),
+                                 forType: .widget, withProperties: nil)
+        text.widgetFieldType = .text
+        text.fieldName = "Example"
+        text.widgetStringValue = ""
+        page.addAnnotation(text)
+        let box = PDFAnnotation(bounds: CGRect(x: 40, y: 375, width: 22, height: 22),
+                                forType: .widget, withProperties: nil)
+        box.widgetFieldType = .button
+        box.widgetControlType = .checkBoxControl
+        box.fieldName = "Confirmed"
+        box.buttonWidgetStateString = "Yes"
+        box.buttonWidgetState = .offState
+        page.addAnnotation(box)
+        let original = PDFDocument(data: blank.dataRepresentation()!)!
+        load(original, URL(fileURLWithPath: "Generated-Form.pdf"))
+        let live = view.document!.page(at: 0)!
+        check(live.formWidgets.count == 2, "expected two interactive fields")
+        live.formWidgets[0].widgetStringValue = "Example value"
+        live.formWidgets[1].buttonWidgetState = .onState
+        view.annotationsChanged(on: live)
+        captureForms()
+        check(window.isDocumentEdited, "form edits must trigger discard protection")
+        func verify(_ document: PDFDocument, row: Int = 0) {
+            let bytes = try! PDFOutput(document).data
+            let reopened = PDFDocument(data: bytes)!
+            let fields = reopened.page(at: row)!.formWidgets
+            check(fields.count == 2 && fields[0].widgetStringValue == "Example value" &&
+                  fields[1].buttonWidgetState == .onState, "export lost the entered form data")
+        }
+        verify(view.document!)
+        verify(plan.extracting(IndexSet(integer: 0))!.render(original)!)
+        rotate()
+        verify(view.document!)
+        undo()
+        verify(view.document!)
+        move(IndexSet(integer: 0), to: 2)
+        verify(view.document!, row: 1)
+        check(original.page(at: 0)!.formWidgets[0].widgetStringValue != "Example value" &&
+              original.page(at: 0)!.formWidgets[1].buttonWidgetState == .offState, "changed source widget")
+        print("PASS: form text and checkbox survive export, extraction, rotate, undo and move")
+    }
 }

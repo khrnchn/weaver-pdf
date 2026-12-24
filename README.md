@@ -52,6 +52,8 @@ Drop one file on the welcome screen or press ⌘O. Use File → Create PDF from 
 
 Drag thumbnails to reorder pages. Shift-click a range or ⌘-click individual thumbnails to move or extract them together in document order. File → Split Before Selected Pages starts a new numbered file at each selected page. With the rail hidden, these commands use the current page. Move, Rotate and Remove act on the same selection, and each undoes in one step. Press Delete in the rail to remove the selected pages. Tools that do not fit in a narrow window move into More.
 
+Use **Select** to interact with PDF form fields. Click outside the field to finish typing. Weaver captures native field values before rebuilding pages, closing, printing or exporting. Text and checkbox values are covered by generated round-trip tests. Check the resulting PDF before submitting a form, especially if it uses calculations or scripts. For a flat form, place a **Text Box** over a blank line.
+
 Tools live in three tabs. Home has the common ones, Comment has markup and Pages has page actions. Zoom and page controls are in the bar at the bottom.
 
 With Select, click a note, text box, drawing, rectangle, signature or highlight to pick it. Drag to move it, drag a corner to resize it, double-click to edit its text and press Delete to remove it. Highlights stay on their text. A bar near the bottom of the page sets color, size and font. Double-click a reopened text box or note to edit it. Weaver replaces a changed annotation with an editable copy, so complex formatting can change. Undo restores the original.
@@ -84,7 +86,7 @@ weaver=.build/Weaver.app/Contents/MacOS/Weaver
 
 ## Limits and verification
 
-Work on copies of simple documents. Rebuilding pages can lose document metadata, outlines, forms, signatures and edits made directly in PDFKit controls. Locked files are unsupported. Search requires selectable text. Rendering, image conversion and compression can block the UI on large inputs.
+Work on copies of simple documents. Rebuilding pages can lose document metadata, outlines, advanced form behavior and digital signatures. Locked files are unsupported. Search requires selectable text. Rendering, image conversion and compression can block the UI on large inputs.
 
 `make test` checks Blood, generated PDF round trips, source preservation, export safety, utilities, automation, AppKit layout, key events and markup. Use `WEAVER_CAPTURE=1 make test` to write local light and dark captures and a generated markup sample under `.build`.
 
