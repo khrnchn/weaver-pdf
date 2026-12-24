@@ -190,7 +190,7 @@ enum Tab: Int, CaseIterable {
                                #selector(Reader.cross), #selector(Reader.dateTool), #selector(Reader.sign)]
         case .pages: return [#selector(Reader.rotate), #selector(Reader.earlier), #selector(Reader.later),
                              #selector(Reader.removePage), nil, #selector(Reader.combine), #selector(Reader.extract),
-                             #selector(Reader.splitCopy)]
+                             #selector(Reader.splitCopy), nil, #selector(Reader.recognize)]
         }
     }
 }
@@ -308,6 +308,7 @@ extension Reader {
         tool("Images", "photo.on.rectangle", #selector(importImages), "Create a PDF from images")
         tool("Compress", "arrow.down.right.and.arrow.up.left", #selector(compressCopy), "Export a smaller copy")
         tool("Print", "printer", #selector(printPages), "Print with your changes (⌘P)")
+        tool("Read Scans", "text.viewfinder", #selector(recognize), "Make scanned pages searchable. Pages stay on this Mac.")
         tool("Rotate", "rotate.right", #selector(rotate), "Rotate selected pages clockwise (⌘R)")
         tool("Earlier", "arrow.up", #selector(earlier), "Move selected pages earlier (⇧⌘[)")
         tool("Later", "arrow.down", #selector(later), "Move selected pages later (⇧⌘])")

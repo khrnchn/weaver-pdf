@@ -88,6 +88,8 @@ extension Reader: NSMenuItemValidation {
         add(menu, "Move Page Earlier", #selector(earlier), "[", [.command, .shift])
         add(menu, "Move Page Later", #selector(later), "]", [.command, .shift])
         add(menu, "Remove Page", #selector(removePage), "\u{8}")
+        menu.addItem(.separator())
+        add(menu, "Recognize Text in Scans", #selector(recognize))
     }
 
     func markupItems(_ menu: NSMenu) {
@@ -140,6 +142,7 @@ extension Reader: NSMenuItemValidation {
         if action == #selector(choose) || action == #selector(importImages) { return true }
         guard let source else { return false }
         switch action {
+        case #selector(recognize): return source.allowsDocumentChanges && plan.additions.allSatisfy(\.allowsDocumentChanges)
         case #selector(editTool) where !source.allowsDocumentChanges || !plan.additions.allSatisfy(\.allowsDocumentChanges):
             return false
         case #selector(note), #selector(sign), #selector(tick), #selector(cross), #selector(dateTool), #selector(highlight), #selector(underline), #selector(strikeout),

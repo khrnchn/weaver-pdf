@@ -68,6 +68,8 @@ Edits stay on one line and do not reflow a paragraph. Some lines cannot be repla
 
 Neither one is redaction. Weaver does not search for other copies of the text, such as in metadata, attachments or images, so do not rely on it to remove private information.
 
+Choose **Read Scans** on the Pages tab to make scanned pages searchable. Apple Vision reads them on this Mac and Weaver adds the words as invisible text over the picture. Sideways pages work, pages that already have text are left alone, and one undo removes it all. It reads Western European letters only and makes mistakes, so check names and numbers against the page. macOS may add its own text to scans you have viewed.
+
 Choose **Signature**, draw in the box and optionally check **Save to this Mac’s Keychain** before clicking **Place Signature**. Move the pointer to preview your ink, click to place it or press Escape to cancel. Saving is separate from placement. Next time, the saved drawing appears automatically. Use **Clear** to draw again, check **Replace saved signature** to update it, or choose **Forget Saved Signature** to remove it. This keeps one reusable drawing. Ink signatures have no cryptographic signing function.
 
 Use File → Export Compressed Copy for lossy screen optimization. The save panel reports sizes. Weaver declines a compressed copy that would be larger or unchanged. Extraction, splitting and compression leave the working document's unsaved state intact.
@@ -94,7 +96,7 @@ weaver=.build/Weaver.app/Contents/MacOS/Weaver
 
 ## Limits and verification
 
-Work on copies of simple documents. Bookmarks, links between pages, and the title and author survive page edits. A bookmark is dropped when its page is removed. Rebuilding pages can still lose attachments, custom metadata, advanced form behavior and digital signatures. Locked files are unsupported. Search requires selectable text. Rendering, image conversion and compression can block the UI on large inputs.
+Work on copies of simple documents. Bookmarks, links between pages, and the title and author survive page edits. A bookmark is dropped when its page is removed. Rebuilding pages can still lose attachments, custom metadata, advanced form behavior and digital signatures. Locked files are unsupported. Search requires selectable text, so use Read Scans first on a scan. Rendering, image conversion and compression can block the UI on large inputs.
 
 `make test` checks Blood, generated PDF round trips, source preservation, export safety, utilities, automation, AppKit layout, key events and markup. Use `WEAVER_CAPTURE=1 make test` to write local light and dark captures and a generated markup sample under `.build`.
 
