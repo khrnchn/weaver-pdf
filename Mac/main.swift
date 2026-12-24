@@ -47,13 +47,13 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         didSet {
             let stamps: [Tool] = [.sign, .tick, .cross]
             if stamps.contains(tool) || stamps.contains(oldValue) { view.trackStamp(stamps.contains(tool)) }
-            if oldValue == .sign && tool != .sign { signature.removeAll(); NSCursor.arrow.set() }
+            if oldValue == .sign && tool != .sign { signature = nil; NSCursor.arrow.set() }
         }
     }
     var colors = [Markup.Kind: NSColor]()
     var sizes = [Markup.Kind: CGFloat]()
     var textFont = "Helvetica"
-    var signature = [[CGPoint]]()
+    var signature: Signature?      // The one about to be placed.
     // Why a text edit became a cover instead of changing the page.
     var coverReasons = [UUID: String]()
     var showRail = true

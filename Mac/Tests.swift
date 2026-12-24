@@ -61,6 +61,7 @@ extension Reader {
         if group == "crash" { crash() }
         if group == nil || group == "layout" { layoutTest(); recoveryTest(); guardTest() }
         if group == nil || group == "canvas" { zoomTest(); contentTest(); editingTest(); clipboardTest(); flatTest(); sharpTest() }
+        if group == nil || group == "marks" { pictureTest() }
         if group == nil || group == "pages" { organizeTest(); selectionTest(); shortPageTest(); focusTest(); printTest(); formTest(); fillTest(); scanTest(); compressTest() }
     }
 
@@ -171,9 +172,9 @@ extension Reader {
         view.finishEditing()
         let stroke = [CGPoint(x: 0.1, y: 0.3), CGPoint(x: 0.25, y: 0.8), CGPoint(x: 0.5, y: 0.1),
                       CGPoint(x: 0.7, y: 0.6), CGPoint(x: 0.9, y: 0.4)]
-        let stored = try! JSONEncoder().encode([stroke])
-        let restored = try! SignatureStore.decode(stored)
-        check(restored == [stroke] && (try? SignatureStore.decode(Data("[]".utf8))) == nil,
+        let stored = try! JSONEncoder().encode(Signature(strokes: [stroke]))
+        let restored = try! JSONDecoder().decode(Signature.self, from: stored)
+        check(restored.strokes == [stroke] && (try? JSONDecoder().decode(Signature.self, from: Data(#"{"strokes":[],"shape":3}"#.utf8))) == nil,
               "signature storage must round trip and reject empty ink")
         signature = restored
         use(.sign)
@@ -189,11 +190,11 @@ extension Reader {
         press(spot)
         check(view.stampPreview == nil && plan.marks[0]?.last?.rect == preview.rect &&
               plan.marks[0]?.last?.strokes == preview.strokes, "placed ink differs from preview")
-        signature = [stroke]
+        signature = Signature(strokes: [stroke])
         use(.sign)
         view.mouseMoved(with: hover)
         view.keyDown(with: key("", code: 53, modifiers: []))
-        check(view.stampPreview == nil && signature.isEmpty, "Escape must clear the signature preview")
+        check(view.stampPreview == nil && signature == nil, "Escape must clear the signature preview")
         print("PASS: signature hover, matching placement and Escape")
         undo()
         precondition(view.document!.page(at: 0)!.annotations.filter { $0.type != "Popup" }.count == 2)

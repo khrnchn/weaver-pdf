@@ -349,8 +349,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
             (copies(event) ? NSCursor.dragCopy : NSCursor.closedHand).set()
             preview(frame.offsetBy(dx: point.x - start.x, dy: point.y - start.y))
         case let .resize(frame, corner):
-            let ink = picked.flatMap { reader?.mark($0) }.map { [.pen, .signature, .check].contains($0.kind) } ?? false
-            let next = weaver_resize(core_Cell(frame), corner, point.x, point.y, ink)
+            let keep = picked.flatMap { reader?.mark($0) }?.keepsShape == true
+            let next = weaver_resize(core_Cell(frame), corner, point.x, point.y, keep)
             guard blood_last_trap_code() == 0 else { return }
             preview(CGRect(next))
         }
@@ -409,8 +409,9 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
                 mark.rect = mark.rect.intersection(page.bounds(for: .cropBox))
                 reader.insert(mark, row: document!.index(for: page))
             } else { addText(dragged ? frame : nil, at: start, on: page) }
-        case .ink(let page, var points):
-            guard points.count > 1 else { return }
+        case let .ink(page, drawn):
+            guard drawn.count > 1 else { return }
+            var points = smoothed(drawn)
             let frame = points.withUnsafeMutableBytes { weaver_drawn($0.baseAddress!.assumingMemoryBound(to: Double.self), $0.count / 8) }
             guard blood_last_trap_code() == 0 else { return }
             var mark = reader.newMark(.pen, rect: CGRect(frame))
@@ -621,15 +622,19 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     private func stampMark(at point: NSPoint, on page: PDFPage) -> Markup? {
         guard let reader else { return nil }
         let turn = (page.rotation % 360 + 360) % 360
-        let strokes = reader.tool == .tick ? Reader.tickStrokes : reader.tool == .cross ? Reader.crossStrokes : reader.signature
-        guard !strokes.isEmpty else { return nil }
+        let strokes = reader.tool == .tick ? Reader.tickStrokes : reader.tool == .cross ? Reader.crossStrokes : reader.signature?.strokes ?? []
+        let picture = reader.tool == .sign ? reader.signature?.picture : nil
+        guard !strokes.isEmpty || picture != nil else { return nil }
         let p = convert(point, to: page), signing = reader.tool == .sign
         let rules = signing ? PageRules() : lines(on: page) ?? PageRules()
         let frame = weaver_stamp(rules.level, rules.level.count, rules.upright, rules.upright.count, p.x, p.y,
-                                 core_Cell(page.bounds(for: .cropBox)), Int32(turn), signing)
+                                 core_Cell(page.bounds(for: .cropBox)), Int32(turn),
+                                 signing ? reader.signature?.shape ?? 3 : 0)
         guard blood_last_trap_code() == 0 else { return nil }
         var mark = reader.newMark(signing ? .signature : .check, rect: CGRect(frame))
         mark.strokes = strokes
+        mark.picture = picture
+        if picture != nil { mark.turn = turn }
         for i in strokes.indices {
             let status = mark.strokes[i].withUnsafeMutableBytes {
                 weaver_turn($0.baseAddress?.assumingMemoryBound(to: Double.self), $0.count / 8, Int32(turn))
@@ -854,6 +859,13 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
 
     func drawOverlay() {
         if let (page, mark) = stampPreview {
+            if let picture = mark.picture, let context = NSGraphicsContext.current?.cgContext {
+                // Upright on screen, whichever way the page is turned.
+                context.saveGState()
+                context.setAlpha(0.85)
+                context.draw(picture, in: convert(mark.rect, from: page))
+                context.restoreGState()
+            }
             mark.color.withAlphaComponent(0.85).setStroke()
             for stroke in mark.strokes where stroke.count > 1 {
                 let path = NSBezierPath()

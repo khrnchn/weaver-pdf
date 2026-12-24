@@ -166,19 +166,20 @@ pub fn write(level: [Edge], upright: [Edge], x: f64, y: f64, move page: Cell, ri
 
 // Where a signature, or a tick or cross, goes for a point on the page.
 // A tick is centered in a small box if one is under the point. `turn` is the page's rotation in degrees.
+// `shape` is the signature's width over its height as it reads, or 0 for a tick.
 @export("weaver_stamp")
-pub fn stamp(level: [Edge], upright: [Edge], x: f64, y: f64, move page: Cell, turn: i32, signature: bool) -> Cell {
+pub fn stamp(level: [Edge], upright: [Edge], x: f64, y: f64, move page: Cell, turn: i32, shape: f64) -> Cell {
     let width = 12.0
     let height = 12.0
     let middle_x = x
     let middle_y = y
-    if signature {
+    if shape > 0.0 {
         let turned = turn % 180 != 0
         let across = if turned { page.height } else { page.width }
         let up = if turned { page.width } else { page.height }
-        let long = std.f64.min(162.0, std.f64.min(across, up * 3.0))
-        width = if turned { long / 3.0 } else { long }
-        height = if turned { long } else { long / 3.0 }
+        let long = std.f64.min(std.f64.min(162.0, 72.0 * shape), std.f64.min(across, up * shape))
+        width = if turned { long / shape } else { long }
+        height = if turned { long } else { long / shape }
     } else {
         let cells: Vec<Cell> = Vec.with_capacity<Cell>(upright.len() + 1)
         for _ in 0..=upright.len() { cells.push(page) }
@@ -229,19 +230,39 @@ test "ticks center in small boxes and signatures fit the page as it is shown" {
     let level: Vec<Edge> = [Edge { at: 100.0, from: 50.0, to: 70.0 }, Edge { at: 110.0, from: 50.0, to: 70.0 }]
     let upright: Vec<Edge> = [Edge { at: 50.0, from: 100.0, to: 110.0 }, Edge { at: 70.0, from: 100.0, to: 110.0 }]
     let page = Cell { x: 0.0, y: 0.0, width: 300.0, height: 500.0 }
-    let tick = stamp(level, upright, 52.0, 101.0, page, 0, false)
+    let tick = stamp(level, upright, 52.0, 101.0, page, 0, 0.0)
     assert tick.width == 7.0 && tick.height == 7.0 && tick.x == 56.5 && tick.y == 101.5
-    let free = stamp(level, upright, 200.0, 200.0, page, 0, false)
+    let free = stamp(level, upright, 200.0, 200.0, page, 0, 0.0)
     assert free.x == 194.0 && free.y == 194.0 && free.width == 12.0
-    let edge = stamp(level, upright, 299.0, 1.0, page, 0, false)
+    let edge = stamp(level, upright, 299.0, 1.0, page, 0, 0.0)
     assert edge.x == 288.0 && edge.y == 0.0
     let none: Vec<Edge> = []
-    let wide = stamp(none, none, 150.0, 250.0, page, 180, true)
+    let wide = stamp(none, none, 150.0, 250.0, page, 180, 3.0)
     assert wide.x == 69.0 && wide.y == 223.0 && wide.width == 162.0 && wide.height == 54.0
-    let tall = stamp(none, none, 150.0, 250.0, page, 90, true)
+    let tall = stamp(none, none, 150.0, 250.0, page, 90, 3.0)
     assert tall.x == 123.0 && tall.y == 169.0 && tall.width == 54.0 && tall.height == 162.0
     let short = Cell { x: 0.0, y: 0.0, width: 300.0, height: 30.0 }
-    assert stamp(none, none, 150.0, 15.0, short, 0, true).width == 90.0
+    assert stamp(none, none, 150.0, 15.0, short, 0, 3.0).width == 90.0
+    let square = stamp(none, none, 150.0, 250.0, page, 0, 1.0)
+    assert square.width == 72.0 && square.height == 72.0
+}
+
+// Where a new picture goes: in the middle of what is `visible`, at its own size unless that fills more than 70% of it.
+@export("weaver_picture")
+pub fn picture(width: f64, height: f64, move visible: Cell) -> Cell {
+    let w = std.f64.max(1.0, width)
+    let h = std.f64.max(1.0, height)
+    let factor = std.f64.min(1.0, std.f64.min(visible.width * 0.7 / w, visible.height * 0.7 / h))
+    Cell { x: visible.x + (visible.width - w * factor) / 2.0, y: visible.y + (visible.height - h * factor) / 2.0,
+        width: w * factor, height: h * factor }
+}
+
+test "a new picture keeps its shape and leaves room around it" {
+    let visible = Cell { x: 10.0, y: 20.0, width: 100.0, height: 200.0 }
+    let large = picture(700.0, 350.0, visible)
+    assert large.width == 70.0 && large.height == 35.0 && large.x == 25.0 && large.y == 102.5
+    let small = picture(20.0, 10.0, visible)
+    assert small.width == 20.0 && small.x == 50.0
 }
 
 // Turn normalized ink so it reads upright on a page rotated by `turn` degrees. `points` holds x and y pairs.
@@ -287,6 +308,52 @@ pub fn drawn(mut points: [f64]) -> Cell {
         points[i * 2 + 1] = (points[i * 2 + 1] - bottom) / height
     }
     Cell { x: left, y: bottom, width, height }
+}
+
+// Round the corners a mouse leaves in a stroke. `points` holds x and y pairs. `out` takes four times as many, less three
+// pairs: the curve goes through every point, eased a little toward its neighbors first. Return -1 for a wrong size.
+@export("weaver_smooth")
+pub fn smooth(points: [f64], mut out: [f64]) -> i32 {
+    let count = points.len() / 2
+    if points.len() % 2 != 0 || count < 2 || out.len() != (count * 4 - 3) * 2 { return -1 }
+    let eased: Vec<f64> = Vec.with_capacity<f64>(points.len())
+    for i in 0..count {
+        for axis in 0..2 {
+            let here = points[i * 2 + axis]
+            eased.push(if i == 0 || i == count - 1 { here } else { (points[i * 2 - 2 + axis] + here * 2.0 + points[i * 2 + 2 + axis]) / 4.0 })
+        }
+    }
+    for i in 0..(count - 1) {
+        for axis in 0..2 {
+            let b = eased[i * 2 + axis]
+            let c = eased[i * 2 + 2 + axis]
+            let a = if i == 0 { b } else { eased[i * 2 - 2 + axis] }
+            let d = if i + 2 == count { c } else { eased[i * 2 + 4 + axis] }
+            for step in 0..4 {
+                let t = step.to_f64() / 4.0
+                out[(i * 4 + step) * 2 + axis] =
+                    b + t * ((c - a) + t * ((2.0 * a - 5.0 * b + 4.0 * c - d) + t * (3.0 * b - a - 3.0 * c + d))) / 2.0
+            }
+        }
+    }
+    out[out.len() - 2] = eased[eased.len() - 2]
+    out[out.len() - 1] = eased[eased.len() - 1]
+    0
+}
+
+test "a smoothed stroke keeps its ends and rounds its corner" {
+    let points: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 10.0, 10.0]
+    let out = Vec.filled(18, 0.0f64)
+    assert smooth(points, mut out) == 0
+    assert out[0] == 0.0 && out[1] == 0.0 && out[16] == 10.0 && out[17] == 10.0
+    assert out[8] == 7.5 && out[9] == 2.5
+    for i in 1..9 { assert out[i * 2] >= out[i * 2 - 2] && out[i * 2 + 1] >= out[i * 2 - 1] - 0.5 }
+    let line: Vec<f64> = [0.0, 1.0, 4.0, 1.0, 8.0, 1.0]
+    assert smooth(line, mut out) == 0
+    for i in 0..9 { assert out[i * 2 + 1] == 1.0 }
+    assert out[4] > 1.5 && out[4] < 2.5
+    let short: Vec<f64> = [1.0, 1.0]
+    assert smooth(short, mut out) == -1
 }
 
 test "ink turns with the page and four quarter turns bring it back" {
