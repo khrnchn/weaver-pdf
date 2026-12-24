@@ -13,7 +13,7 @@ extension Markup {
         var result = self
         let turn = ((new - old) % 360 + 360) % 360
         guard turn != 0 else { return result }
-        if kind == .text { result.turn = (self.turn + turn) % 360 }
+        if kind == .text || picture != nil { result.turn = (self.turn + turn) % 360 }
         result.strokes = strokes.map { stroke in
             var stroke = stroke
             stroke.withUnsafeMutableBytes { _ = weaver_turn($0.baseAddress?.assumingMemoryBound(to: Double.self), $0.count / 8, Int32(turn)) }
@@ -23,8 +23,9 @@ extension Markup {
         return result
     }
 
-    // Ink on a clear background, for pasting into other apps.
-    var picture: Data? {
+    // Ink or a picture on a clear background, for pasting into other apps.
+    var png: Data? {
+        if let picture { return NSBitmapImageRep(cgImage: picture).representation(using: .png, properties: [:]) }
         let scale: CGFloat = 4, space = rect.insetBy(dx: -size, dy: -size)
         guard !strokes.isEmpty, space.width * space.height < 1_000_000,
               let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(ceil(space.width * scale)), pixelsHigh: Int(ceil(space.height * scale)),
@@ -55,7 +56,7 @@ extension Reader {
     // Highlights and lines under text belong to their words, so they are not copied.
     var pickedMark: Markup? { view.picked.flatMap(mark).flatMap { $0.lines.isEmpty ? $0 : nil } }
     var canPaste: Bool {
-        available(#selector(textTool)) && (copied?.change == clipboard.changeCount || clipboard.availableType(from: [.string]) != nil)
+        available(#selector(textTool)) && (copied?.change == clipboard.changeCount || clipboard.availableType(from: [.string, .png, .tiff, .fileURL]) != nil)
     }
 
     func copyPicked() {
@@ -63,7 +64,7 @@ extension Reader {
         // Keep it on this Mac, and out of clipboard histories when it is a signature.
         clipboard.prepareForNewContents(with: .currentHostOnly)
         let item = NSPasteboardItem()
-        if let picture = mark.picture { item.setData(picture, forType: .png) }
+        if let png = mark.png { item.setData(png, forType: .png) }
         if !mark.text.isEmpty { item.setString(mark.text, forType: .string) }
         if mark.kind == .signature { item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) }
         clipboard.writeObjects([item])
@@ -81,6 +82,8 @@ extension Reader {
         let visible = view.convert(view.bounds, to: page).intersection(page.bounds(for: .cropBox))
         if let copied, copied.change == clipboard.changeCount {
             place(copied.mark.turned(from: copied.rotation, to: page.rotation), row: row, page: page, visible: visible, point: point)
+        } else if let picture = pastedPicture {
+            insertPicture(picture.image, size: picture.size, row: row, at: point)
         } else if let text = clipboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             guard text.count <= 20_000 else { warn("This text is too long for one text box."); return }
             var mark = newMark(.text, rect: .zero)
@@ -92,7 +95,7 @@ extension Reader {
         }
     }
 
-    private func place(_ mark: Markup, row: Int, page: PDFPage, visible: CGRect, point: NSPoint?) {
+    func place(_ mark: Markup, row: Int, page: PDFPage, visible: CGRect, point: NSPoint?) {
         var mark = mark
         mark.id = UUID()
         if let point {

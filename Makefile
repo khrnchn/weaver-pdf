@@ -1,7 +1,7 @@
 APP := .build/Weaver.app/Contents
 BIN := $(APP)/MacOS/Weaver
 export MACOSX_DEPLOYMENT_TARGET := 15.0
-CHECKS := check-core check-files check-layout check-canvas check-pages
+CHECKS := check-core check-files check-layout check-canvas check-marks check-pages
 .PHONY: build run test dmg $(CHECKS)
 build: $(BIN)
 $(BIN): LICENSE core/*.blood Mac/*.swift Makefile Mac/Info.plist
@@ -25,7 +25,7 @@ check-core:
 	cd core && ../.tools/blood check && ../.tools/blood lint && ../.tools/blood test
 check-files:
 	$(BIN) --self-test
-check-layout check-canvas check-pages:
+check-layout check-canvas check-marks check-pages:
 	$(BIN) --ui-test $(@:check-%=%)
 
 dmg: test

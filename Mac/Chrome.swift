@@ -1,4 +1,5 @@
 import PDFKit
+import UniformTypeIdentifiers
 
 extension NSColor {
     static func adaptive(_ light: Int, _ dark: Int) -> NSColor {
@@ -95,12 +96,20 @@ final class Workspace: Surface {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         receiving = false
         guard let url = dropped(sender), let reader else { return false }
+        if url.pathExtension.lowercased() != "pdf" {
+            reader.addPicture(url, at: reader.view.convert(sender.draggingLocation, from: nil))
+            return true
+        }
         return reader.open(url)
     }
     func dropped(_ sender: NSDraggingInfo) -> URL? {
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]) as? [URL],
-            urls.count == 1, urls[0].pathExtension.lowercased() == "pdf" else { return nil }
+            urls.count == 1 else { return nil }
+        if UTType(filenameExtension: urls[0].pathExtension)?.conforms(to: .image) == true {
+            return reader?.available(#selector(Reader.addImage)) == true ? urls[0] : nil
+        }
+        guard urls[0].pathExtension.lowercased() == "pdf" else { return nil }
         return urls[0]
     }
     override func draw(_ dirtyRect: NSRect) {
@@ -184,7 +193,7 @@ enum Tab: Int, CaseIterable {
                             #selector(Reader.tick), nil,
                             #selector(Reader.highlight), #selector(Reader.note), #selector(Reader.penTool),
                             #selector(Reader.sign), nil,
-                            #selector(Reader.combine), #selector(Reader.importImages), #selector(Reader.compressCopy),
+                            #selector(Reader.combine), #selector(Reader.addImage), #selector(Reader.compressCopy),
                             #selector(Reader.printPages)]
         case .comment: return [#selector(Reader.selectTool), nil, #selector(Reader.highlight), #selector(Reader.underline),
                                #selector(Reader.strikeout), #selector(Reader.note), #selector(Reader.penTool),
@@ -192,7 +201,7 @@ enum Tab: Int, CaseIterable {
                                #selector(Reader.cross), #selector(Reader.dateTool), #selector(Reader.sign)]
         case .pages: return [#selector(Reader.rotate), #selector(Reader.earlier), #selector(Reader.later),
                              #selector(Reader.removePage), nil, #selector(Reader.combine), #selector(Reader.extract),
-                             #selector(Reader.splitCopy), nil, #selector(Reader.recognize)]
+                             #selector(Reader.splitCopy), nil, #selector(Reader.recognize), #selector(Reader.redact)]
         }
     }
 }
@@ -305,12 +314,13 @@ extension Reader {
         tool("Note", "note.text", #selector(note), "Add a note (⇧⌘N)")
         tool("Draw", "pencil.tip", #selector(penTool), "Draw freehand (⇧⌘D)")
         tool("Rectangle", "rectangle", #selector(boxTool), "Draw a rectangle")
-        tool("Signature", "signature", #selector(sign), "Draw and place a signature")
+        tool("Signature", "signature", #selector(sign), "Draw, type or photograph a signature, then place it")
         tool("Add PDFs", "doc.badge.plus", #selector(combine), "Append PDFs to this one (⇧⌘O)")
-        tool("Images", "photo.on.rectangle", #selector(importImages), "Create a PDF from images")
+        tool("Image", "photo", #selector(addImage), "Add an image to this page. You can also paste or drop one.")
         tool("Compress", "arrow.down.right.and.arrow.up.left", #selector(compressCopy), "Export a smaller copy, or one under a size you choose")
         tool("Print", "printer", #selector(printPages), "Print with your changes (⌘P)")
         tool("Read Scans", "text.viewfinder", #selector(recognize), "Make scanned pages searchable. Pages stay on this Mac.")
+        tool("Redact", "rectangle.fill", #selector(redact), "Black out something and remove it from the exported copy for good")
         tool("Rotate", "rotate.right", #selector(rotate), "Rotate selected pages clockwise (⌘R)")
         tool("Earlier", "arrow.up", #selector(earlier), "Move selected pages earlier (⇧⌘[)")
         tool("Later", "arrow.down", #selector(later), "Move selected pages later (⇧⌘])")
@@ -465,7 +475,7 @@ extension Reader {
         var caption: Int32 = 0
         let shown = weaver_style(core_state_Styled(
             selecting: tool == .select, retyping: tool == .edit, editing: view.editingMark != nil, picked: view.picked != nil,
-            replacing: view.replacing, marked: mark != nil, filled: mark?.fill != nil, explained: reason != nil,
+            replacing: view.replacing, marked: mark != nil && mark?.picture == nil && mark?.kind != .redact, filled: mark?.fill != nil, explained: reason != nil,
             worded: mark == nil && view.picked.flatMap(view.annotation)?.contents?.isEmpty == false,
             kind: UInt64(mark.map { Markup.Kind.allCases.firstIndex(of: $0.kind)! } ?? 0), page: page.width), &caption)
         styleBar.isHidden = shown == 0

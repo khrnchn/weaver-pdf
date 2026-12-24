@@ -56,7 +56,7 @@ func imagesToPDF(_ urls: [URL]) throws -> PDFDocument {
 }
 
 struct PDFOutput {
-    let data: Data
+    var data: Data
     let pages: Int
     let originalSize: Int?
 

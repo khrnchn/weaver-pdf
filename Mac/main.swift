@@ -1,7 +1,7 @@
 import PDFKit
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "--cli" || arguments.first == "--mcp" { runAutomation(arguments) }
-if arguments == ["--self-test"] { try selfTest(); try contentTests(); try bookmarkTests(); try authorTests(); try utilityTests(); try imageTests(); try inkTests(); exit(0) }
+if arguments == ["--self-test"] { try selfTest(); try contentTests(); try bookmarkTests(); try authorTests(); try utilityTests(); try imageTests(); try inkTests(); try lockTests(); exit(0) }
 
 // PDFKit moves Tab between text fields only, so give the form a first look at each key.
 final class EditorWindow: NSWindow {
@@ -47,13 +47,13 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         didSet {
             let stamps: [Tool] = [.sign, .tick, .cross]
             if stamps.contains(tool) || stamps.contains(oldValue) { view.trackStamp(stamps.contains(tool)) }
-            if oldValue == .sign && tool != .sign { signature.removeAll(); NSCursor.arrow.set() }
+            if oldValue == .sign && tool != .sign { signature = nil; NSCursor.arrow.set() }
         }
     }
     var colors = [Markup.Kind: NSColor]()
     var sizes = [Markup.Kind: CGFloat]()
     var textFont = "Helvetica"
-    var signature = [[CGPoint]]()
+    var signature: Signature?      // The one about to be placed.
     // Why a text edit became a cover instead of changing the page.
     var coverReasons = [UUID: String]()
     var showRail = true
@@ -202,7 +202,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         while pdf.isLocked {
             let alert = NSAlert()
             alert.messageText = "“\(name)” needs a password"
-            alert.informativeText = wrong ? "That password did not work. Try again." : "Weaver does not store it. Copies you export will open without a password."
+            alert.informativeText = wrong ? "That password did not work. Try again." : "Weaver does not store it."
             let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 24))
             field.setAccessibilityLabel("Password")
             alert.accessoryView = field
@@ -395,11 +395,12 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func exportCopy() {
         view.finishEditing()
         captureForms()
-        guard let doc = view.document else { return }
-        if save(doc, suffix: "Weaver", of: plan) {
-            cleanRevision = plan.revision
-            window.isDocumentEdited = false
-            clearDraft()
+        let revision = plan.revision
+        finished(plan) { doc, plan, notes in
+            guard self.save(doc, suffix: "Weaver", of: plan, notes: notes) else { return }
+            self.cleanRevision = revision
+            self.window.isDocumentEdited = false
+            self.clearDraft()
         }
     }
 

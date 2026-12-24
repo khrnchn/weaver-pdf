@@ -1,7 +1,7 @@
 import PDFKit
 
 enum Tool {
-    case select, text, edit, highlight, underline, strikeout, note, pen, box, sign, tick, cross, date
+    case select, text, edit, highlight, underline, strikeout, note, pen, box, sign, tick, cross, date, redact
 
     var kind: Markup.Kind? {
         switch self {
@@ -13,6 +13,7 @@ enum Tool {
         case .note: return .note
         case .pen: return .pen
         case .box: return .box
+        case .redact: return .redact
         case .sign: return .signature
         case .tick, .cross: return .check
         }
@@ -27,6 +28,7 @@ enum Tool {
         case .note: return "Click to add a note"
         case .pen: return "Draw on the page"
         case .box: return "Drag a rectangle"
+        case .redact: return "Drag over what to remove · Esc when done"
         case .tick, .cross: return "Click a box · Esc when done"
         case .date: return "Click a line or box for today’s date"
         case .sign: return "Click to sign · Esc to cancel"
@@ -295,7 +297,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         switch reader.tool {
         case .select: break
         case .highlight, .underline, .strikeout: trackText(event, from: point)
-        case .text, .box: drag = .band(page, point)
+        case .text, .box, .redact: drag = .band(page, point)
         case .pen: drag = .ink(page, [convert(point, to: page)])
         case .edit: retype(at: point, on: page)
         case .note: addNote(at: point, on: page)
@@ -349,8 +351,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
             (copies(event) ? NSCursor.dragCopy : NSCursor.closedHand).set()
             preview(frame.offsetBy(dx: point.x - start.x, dy: point.y - start.y))
         case let .resize(frame, corner):
-            let ink = picked.flatMap { reader?.mark($0) }.map { [.pen, .signature, .check].contains($0.kind) } ?? false
-            let next = weaver_resize(core_Cell(frame), corner, point.x, point.y, ink)
+            let keep = picked.flatMap { reader?.mark($0) }?.keepsShape == true
+            let next = weaver_resize(core_Cell(frame), corner, point.x, point.y, keep)
             guard blood_last_trap_code() == 0 else { return }
             preview(CGRect(next))
         }
@@ -403,14 +405,15 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
             let frame = CGRect(x: min(start.x, point.x), y: min(start.y, point.y),
                                width: abs(point.x - start.x), height: abs(point.y - start.y))
             let dragged = frame.width > 12 && frame.height > 12
-            if reader.tool == .box {
-                guard dragged else { return }
-                var mark = reader.newMark(.box, rect: convert(frame, to: page))
+            if reader.tool == .box || reader.tool == .redact {
+                guard reader.tool == .redact ? frame.width > 3 && frame.height > 3 : dragged else { return }
+                var mark = reader.newMark(reader.tool.kind!, rect: convert(frame, to: page))
                 mark.rect = mark.rect.intersection(page.bounds(for: .cropBox))
-                reader.insert(mark, row: document!.index(for: page))
+                reader.insert(mark, row: document!.index(for: page), pick: mark.kind == .box)
             } else { addText(dragged ? frame : nil, at: start, on: page) }
-        case .ink(let page, var points):
-            guard points.count > 1 else { return }
+        case let .ink(page, drawn):
+            guard drawn.count > 1 else { return }
+            var points = smoothed(drawn)
             let frame = points.withUnsafeMutableBytes { weaver_drawn($0.baseAddress!.assumingMemoryBound(to: Double.self), $0.count / 8) }
             guard blood_last_trap_code() == 0 else { return }
             var mark = reader.newMark(.pen, rect: CGRect(frame))
@@ -621,15 +624,19 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     private func stampMark(at point: NSPoint, on page: PDFPage) -> Markup? {
         guard let reader else { return nil }
         let turn = (page.rotation % 360 + 360) % 360
-        let strokes = reader.tool == .tick ? Reader.tickStrokes : reader.tool == .cross ? Reader.crossStrokes : reader.signature
-        guard !strokes.isEmpty else { return nil }
+        let strokes = reader.tool == .tick ? Reader.tickStrokes : reader.tool == .cross ? Reader.crossStrokes : reader.signature?.strokes ?? []
+        let picture = reader.tool == .sign ? reader.signature?.picture : nil
+        guard !strokes.isEmpty || picture != nil else { return nil }
         let p = convert(point, to: page), signing = reader.tool == .sign
         let rules = signing ? PageRules() : lines(on: page) ?? PageRules()
         let frame = weaver_stamp(rules.level, rules.level.count, rules.upright, rules.upright.count, p.x, p.y,
-                                 core_Cell(page.bounds(for: .cropBox)), Int32(turn), signing)
+                                 core_Cell(page.bounds(for: .cropBox)), Int32(turn),
+                                 signing ? reader.signature?.shape ?? 3 : 0)
         guard blood_last_trap_code() == 0 else { return nil }
         var mark = reader.newMark(signing ? .signature : .check, rect: CGRect(frame))
         mark.strokes = strokes
+        mark.picture = picture
+        if picture != nil { mark.turn = turn }
         for i in strokes.indices {
             let status = mark.strokes[i].withUnsafeMutableBytes {
                 weaver_turn($0.baseAddress?.assumingMemoryBound(to: Double.self), $0.count / 8, Int32(turn))
@@ -854,6 +861,13 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
 
     func drawOverlay() {
         if let (page, mark) = stampPreview {
+            if let picture = mark.picture, let context = NSGraphicsContext.current?.cgContext {
+                // Upright on screen, whichever way the page is turned.
+                context.saveGState()
+                context.setAlpha(0.85)
+                context.draw(picture, in: convert(mark.rect, from: page))
+                context.restoreGState()
+            }
             mark.color.withAlphaComponent(0.85).setStroke()
             for stroke in mark.strokes where stroke.count > 1 {
                 let path = NSBezierPath()

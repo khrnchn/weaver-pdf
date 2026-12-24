@@ -109,6 +109,10 @@ extension Reader: NSMenuItemValidation {
         add(menu, "Cross", #selector(cross))
         add(menu, "Today’s Date", #selector(dateTool))
         add(menu, "Signature…", #selector(sign))
+        add(menu, "Image…", #selector(addImage))
+        menu.addItem(.separator())
+        add(menu, "Redact", #selector(redact), "r", [.command, .shift])
+        add(menu, "Redact All Matches", #selector(redactMatches))
         menu.addItem(.separator())
         add(menu, "Add to All Pages", #selector(repeatPicked))
         add(menu, "Delete Annotation", #selector(deletePicked))
@@ -146,8 +150,8 @@ extension Reader: NSMenuItemValidation {
 
     // Commands that need more than an open document, by their bit in weaver_commands. The others have bit 1.
     static let commandBits: [Selector: UInt32] = [
-        #selector(choose): 0, #selector(importImages): 0, #selector(recognize): 2, #selector(editTool): 3,
-        #selector(note): 4, #selector(sign): 4, #selector(tick): 4, #selector(cross): 4, #selector(dateTool): 4,
+        #selector(choose): 0, #selector(importImages): 0, #selector(recognize): 2, #selector(editTool): 3, #selector(redact): 3, #selector(redactMatches): 16,
+        #selector(note): 4, #selector(sign): 4, #selector(addImage): 4, #selector(tick): 4, #selector(cross): 4, #selector(dateTool): 4,
         #selector(highlight): 4, #selector(underline): 4, #selector(strikeout): 4, #selector(textTool): 4,
         #selector(penTool): 4, #selector(boxTool): 4, #selector(deletePicked): 5, #selector(editPicked): 5,
         #selector(duplicatePicked): 5, #selector(repeatPicked): 5,

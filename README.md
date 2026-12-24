@@ -20,7 +20,7 @@ You only do this once per version. This is a beta, so check each exported PDF be
 
 Drop one file on the welcome screen or press ⌘O. Use File → Create PDF from Images to start with JPEG, PNG, HEIC or TIFF files. Every page of a TIFF is included, and large photos are sized to fit A4 or Letter without losing pixels. You can change page order before exporting.
 
-If a PDF needs a password, Weaver asks for it and does not store it. Copies you export open without a password. Weaver keeps no recovery copy of these files, since it would be readable without the password.
+If a PDF needs a password, Weaver asks for it and does not store it. Tick **Require a password to open** when you export to lock a copy. Weaver keeps no recovery copy of these files, since it would be readable without the password.
 
 | Action | Keyboard |
 | --- | --- |

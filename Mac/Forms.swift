@@ -72,6 +72,8 @@ extension PDFDocument {
 
     // `originals` holds the untouched page behind each page.
     func exportData(_ options: [PDFDocumentWriteOption: Any] = [:], originals: [PDFPage] = []) -> Data? {
+        // Until its page is redrawn, a redaction only covers. Never let one out like that.
+        guard redactedPages.isEmpty else { return nil }
         let pages = (0..<pageCount).map { page(at: $0)! }
         let widgets = pages.enumerated().flatMap { row, page in page.formWidgets.map { (row, $0) } }
         // Fields with one name share a value on screen, but PDFKit saves the ones not typed in with an older value
