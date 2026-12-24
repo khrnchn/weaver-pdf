@@ -1,0 +1,111 @@
+import PDFKit
+import Quartz
+import UniformTypeIdentifiers
+
+enum FileProblem: LocalizedError {
+    case unreadable(String)
+    case invalidOutput
+    case verification
+    case noSavings(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case let .unreadable(name): return "Could not read \(name)."
+        case .invalidOutput: return "Choose a new PDF filename to keep existing files intact."
+        case .verification: return "Weaver could not reopen every page of the output."
+        case let .noSavings(bytes): return "Compression would not reduce this \(sizeLabel(bytes)) PDF. No file was written."
+        }
+    }
+}
+
+func sizeLabel(_ bytes: Int) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+}
+
+func imagesToPDF(_ urls: [URL]) throws -> PDFDocument {
+    guard !urls.isEmpty else { throw FileProblem.unreadable("images") }
+    let result = PDFDocument()
+    for url in urls {
+        guard url.isFileURL, url.pathExtension.lowercased() != "pdf",
+              let image = NSImage(contentsOf: url), image.isValid,
+              let page = PDFPage(image: image) else { throw FileProblem.unreadable(url.lastPathComponent) }
+        result.insert(page, at: result.pageCount)
+    }
+    return result
+}
+
+struct PDFOutput {
+    let data: Data
+    let pages: Int
+    let originalSize: Int?
+
+    init(_ doc: PDFDocument, compress: Bool = false) throws {
+        guard doc.pageCount > 0, let original = doc.dataRepresentation() else { throw FileProblem.verification }
+        if compress {
+            let options: [PDFDocumentWriteOption: Any] = [.saveImagesAsJPEGOption: true,
+                                                           .optimizeImagesForScreenOption: true]
+            let baseline = (try? doc.documentURL?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? original.count
+            var candidate = doc.dataRepresentation(options: options)
+            if (candidate?.count ?? baseline) >= baseline {
+                let url = URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter")
+                if let filter = QuartzFilter(url: url) {
+                    candidate = doc.dataRepresentation(options: [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter])
+                }
+            }
+            guard let optimized = candidate, optimized.count < baseline else { throw FileProblem.noSavings(baseline) }
+            originalSize = baseline
+            data = optimized
+        } else {
+            originalSize = nil
+            data = original
+        }
+        pages = doc.pageCount
+        guard let check = PDFDocument(data: data), !check.isLocked, check.pageCount == pages else {
+            throw FileProblem.verification
+        }
+        for i in 0..<pages {
+            guard let page = check.page(at: i), !page.bounds(for: .mediaBox).isEmpty else {
+                throw FileProblem.verification
+            }
+            if compress {
+                guard let source = doc.page(at: i), source.rotation == page.rotation,
+                      source.string == page.string,
+                      source.annotations.filter({ $0.type != "Popup" }).count ==
+                        page.annotations.filter({ $0.type != "Popup" }).count else { throw FileProblem.verification }
+            }
+        }
+    }
+
+    var summary: String {
+        let sizes = (originalSize.map { sizeLabel($0) + " → " } ?? "") + sizeLabel(data.count)
+        return "\(pages) page\(pages == 1 ? "" : "s") · \(sizes)"
+    }
+
+    func write(to url: URL) throws {
+        guard url.isFileURL, url.pathExtension.lowercased() == "pdf",
+              !FileManager.default.fileExists(atPath: url.path) else { throw FileProblem.invalidOutput }
+        try data.write(to: url, options: .withoutOverwriting)
+    }
+}
+
+extension Reader {
+    @objc func importImages() {
+        let panel = NSOpenPanel()
+        panel.title = "Create PDF from Images"
+        panel.prompt = "Create PDF"
+        panel.allowedContentTypes = [.jpeg, .png, .heic, .tiff]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK, let first = panel.urls.first, canDiscard() else { return }
+        do {
+            let doc = try imagesToPDF(panel.urls)
+            load(doc, first.deletingPathExtension().appendingPathExtension("pdf"))
+            cleanRevision = UUID()
+            window.isDocumentEdited = true
+        } catch { NSAlert(error: error).runModal() }
+    }
+
+    @objc func compressCopy() {
+        guard let doc = view.document else { return }
+        _ = save(doc, suffix: "Compressed", compress: true)
+    }
+}

@@ -5,8 +5,42 @@ enum Edit: Int32 { case earlier = -1, rotate, later, remove }
 struct Plan {
     var pages: [UInt64]
     var selection = 0
+    var marks = [UInt64: [Markup]]()
+    var revision = UUID()
+    var additions = [PDFDocument]()
+    private var sourceCount: Int
 
-    init(count: Int) { pages = (0..<count).map { UInt64($0) * 4 } }
+    init(count: Int) {
+        sourceCount = count
+        pages = (0..<count).map { UInt64($0) * 4 }
+    }
+
+    mutating func append(_ document: PDFDocument) -> Bool {
+        guard !document.isLocked, document.pageCount > 0, document.allowsDocumentAssembly else { return false }
+        var entries = Array(repeating: UInt64(0), count: document.pageCount)
+        let status = entries.withUnsafeMutableBufferPointer {
+            weaver_append($0.baseAddress, $0.count, UInt64(sourceCount))
+        }
+        guard status == 0, blood_last_trap_code() == 0 else { return false }
+        selection = pages.count
+        pages += entries
+        additions.append(document)
+        sourceCount += entries.count
+        return true
+    }
+
+    func extracting(_ selection: IndexSet) -> Plan? {
+        guard !selection.isEmpty else { return nil }
+        let rows = selection.map { UInt64($0) }
+        var result = self
+        result.selection = 0
+        result.pages = Array(repeating: 0, count: rows.count)
+        let status = result.pages.withUnsafeMutableBufferPointer {
+            weaver_extract(pages, pages.count, rows, rows.count, $0.baseAddress, $0.count)
+        }
+        guard status == 0, blood_last_trap_code() == 0 else { return nil }
+        return result
+    }
 
     mutating func apply(_ edit: Edit, at index: Int) -> Bool {
         guard pages.indices.contains(index) else { return false }
@@ -24,10 +58,17 @@ struct Plan {
 
     func render(_ source: PDFDocument) -> PDFDocument? {
         let output = PDFDocument()
+        let documents = [source] + additions
         for entry in pages {
-            guard let page = source.page(at: Int(entry / 4))?.copy() as? PDFPage else { return nil }
+            var offset = Int(entry / 4)
+            guard let document = documents.first(where: { doc in
+                if offset < doc.pageCount { return true }
+                offset -= doc.pageCount
+                return false
+            }), let page = document.page(at: offset)?.copy() as? PDFPage else { return nil }
             output.insert(page, at: output.pageCount)
             if entry % 4 != 0 { page.rotation = (page.rotation + Int(entry % 4) * 90) % 360 }
+            for mark in marks[entry / 4] ?? [] { page.addAnnotation(mark.annotation()) }
         }
         return output
     }
