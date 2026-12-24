@@ -1,7 +1,7 @@
 import PDFKit
 
 enum Tool {
-    case select, text, edit, highlight, underline, strikeout, note, pen, box, sign, tick, cross, date, redact
+    case select, text, edit, highlight, underline, strikeout, note, pen, arrow, line, box, sign, tick, cross, date, redact
 
     var kind: Markup.Kind? {
         switch self {
@@ -11,7 +11,7 @@ enum Tool {
         case .underline: return .underline
         case .strikeout: return .strikeout
         case .note: return .note
-        case .pen: return .pen
+        case .pen, .arrow, .line: return .pen
         case .box: return .box
         case .redact: return .redact
         case .sign: return .signature
@@ -27,6 +27,8 @@ enum Tool {
         case .highlight, .underline, .strikeout: return "Drag across text"
         case .note: return "Click to add a note"
         case .pen: return "Draw on the page"
+        case .arrow: return "Drag to where it points · Shift keeps it straight"
+        case .line: return "Drag a line · Shift keeps it straight"
         case .box: return "Drag a rectangle"
         case .redact: return "Drag over what to remove · Esc when done"
         case .tick, .cross: return "Click a box · Esc when done"
@@ -298,7 +300,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         case .select: break
         case .highlight, .underline, .strikeout: trackText(event, from: point)
         case .text, .box, .redact: drag = .band(page, point)
-        case .pen: drag = .ink(page, [convert(point, to: page)])
+        case .pen, .arrow, .line: drag = .ink(page, [convert(point, to: page)])
         case .edit: retype(at: point, on: page)
         case .note: addNote(at: point, on: page)
         case .date:
@@ -345,7 +347,14 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         case nil: super.mouseDragged(with: event)
         case .text: super.mouseDragged(with: event)
         case .band: break
-        case let .ink(page, points): drag = .ink(page, points + [convert(point, to: page)])
+        case let .ink(page, points):
+            let here = convert(point, to: page)
+            if let reader, reader.tool != .pen {
+                var out = [Double](repeating: 0, count: 10)
+                let used = weaver_arrow(points[0].x, points[0].y, here.x, here.y, reader.size(.pen), reader.tool == .arrow, event.modifierFlags.contains(.shift), &out, out.count)
+                guard blood_last_trap_code() == 0, used > 0 else { return }
+                drag = .ink(page, stride(from: 0, to: Int(used), by: 2).map { CGPoint(x: out[$0], y: out[$0 + 1]) })
+            } else { drag = .ink(page, points + [here]) }
         case let .move(frame, start):
             guard hypot(point.x - start.x, point.y - start.y) > 2 || draggedRect != nil else { return }
             (copies(event) ? NSCursor.dragCopy : NSCursor.closedHand).set()
@@ -413,11 +422,12 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
             } else { addText(dragged ? frame : nil, at: start, on: page) }
         case let .ink(page, drawn):
             guard drawn.count > 1 else { return }
-            var points = smoothed(drawn)
+            var points = reader.tool == .pen ? smoothed(drawn) : drawn
             let frame = points.withUnsafeMutableBytes { weaver_drawn($0.baseAddress!.assumingMemoryBound(to: Double.self), $0.count / 8) }
             guard blood_last_trap_code() == 0 else { return }
             var mark = reader.newMark(.pen, rect: CGRect(frame))
-            mark.strokes = [points]
+            // PDFKit rounds a stroke's corners, which bends an arrow. Pairs of points stay straight.
+            mark.strokes = reader.tool == .arrow ? zip(points, points.dropFirst()).map { [$0, $1] } : [points]
             reader.insert(mark, row: document!.index(for: page), pick: false)
         }
     }

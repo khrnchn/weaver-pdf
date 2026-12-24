@@ -93,11 +93,10 @@ extension Reader {
         _ = openProgress()
         _ = NSApp.mainMenu!.performKeyEquivalent(with: key("r", code: 15))
         check(plan.pages == [0,4,8] && history.isEmpty, "⌘R worked behind the progress sheet")
-        application(NSApp, open: [other])
-        check(name == "Busy.pdf" && plan.pages.count == 3, "Finder opened \(name) behind the progress sheet")
+        check(!desk.open(other, in: self) && desk.readers.count == 1 && name == "Busy.pdf" && plan.pages.count == 3, "Finder opened \(name) behind the progress sheet")
         cancelProgress()
         check(buttons[#selector(rotate)]!.isEnabled && available(#selector(choose)), "tools stayed off after the sheet closed")
-        application(NSApp, open: [other])
+        load(read(other)!, other)
         check(name == "Other.pdf", "Finder open stayed blocked")
 
         // Find stays on its result when pages change.
@@ -159,10 +158,11 @@ extension Reader {
         let bytes = try! Data(contentsOf: secret)
         check(PDFDocument(url: secret)!.isLocked, "the test file is not locked")
         answer("Cancel")
-        check(!open(secret) && name == "Draft.pdf", "Cancel opened the file")
+        check(read(secret) == nil && name == "Draft.pdf", "Cancel opened the file")
         answer("Open", typing: "wrong")
         answer("Open", typing: "teh tarik", after: 0.6)
-        check(open(secret) && name == "Secret.pdf" && needsPassword, "the right password did not open the file")
+        read(secret).map { load($0, secret) }
+        check(name == "Secret.pdf" && needsPassword, "the right password did not open the file")
         check(view.document!.pageCount == 2 && view.document!.page(at: 0)!.string?.contains("Private words") == true, "the unlocked pages are unreadable")
         for edited in [false, true] {
             if edited { rotate() }

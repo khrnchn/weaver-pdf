@@ -56,7 +56,7 @@ extension Reader {
     // Highlights and lines under text belong to their words, so they are not copied.
     var pickedMark: Markup? { view.picked.flatMap(mark).flatMap { $0.lines.isEmpty ? $0 : nil } }
     var canPaste: Bool {
-        available(#selector(textTool)) && (copied?.change == clipboard.changeCount || clipboard.availableType(from: [.string, .png, .tiff, .fileURL]) != nil)
+        available(#selector(textTool)) && (Self.copied?.change == clipboard.changeCount || clipboard.availableType(from: [.string, .png, .tiff, .fileURL]) != nil)
     }
 
     func copyPicked() {
@@ -68,7 +68,7 @@ extension Reader {
         if !mark.text.isEmpty { item.setString(mark.text, forType: .string) }
         if mark.kind == .signature { item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) }
         clipboard.writeObjects([item])
-        copied = CopiedMark(mark: mark, rotation: page.rotation, change: clipboard.changeCount)
+        Self.copied = CopiedMark(mark: mark, rotation: page.rotation, change: clipboard.changeCount)
     }
 
     // Paste in the middle of `point`, or where weaver_paste puts it on the page being worked on.
@@ -80,7 +80,7 @@ extension Reader {
         else if let pick = view.picked, view.pickedInSight { row = pick.row }
         guard let page = document.page(at: row) else { return }
         let visible = view.convert(view.bounds, to: page).intersection(page.bounds(for: .cropBox))
-        if let copied, copied.change == clipboard.changeCount {
+        if let copied = Self.copied, copied.change == clipboard.changeCount {
             place(copied.mark.turned(from: copied.rotation, to: page.rotation), row: row, page: page, visible: visible, point: point)
         } else if let picture = pastedPicture {
             insertPicture(picture.image, size: picture.size, row: row, at: point)

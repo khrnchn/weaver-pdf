@@ -1,0 +1,710 @@
+namespace core
+
+// The brightness of the paper under and around the ink, in squares of `cell` pixels.
+struct Paper { cell: u64, across: u64, down: u64, color: Vec<u8> }
+
+// Touching ink pixels, with their added strength, the length of their outline, how much of it lies on the picture's border or on something
+// that is not paper, and how much on a line that was taken out.
+struct Blot { area: u64, sum: u64, peak: u8, outline: u64, rim: u64, ruled: u64, left: u64, top: u64, right: u64, bottom: u64, kept: bool }
+
+@derive(Copy)
+struct Run { row: u32, from: u32, to: u32, parent: u32 }
+
+const BARE: u8 = 0
+const INK: u8 = 1
+const RULE: u8 = 2
+const OUTSIDE: u8 = 3
+const KEPT: u8 = 4
+
+// The strength of bare paper and of full ink in `strengths`. The gap below keeps noise that is brighter than paper.
+const NONE: f32 = 30.0
+const FULL: f32 = 200.0
+
+fn darker(a: u8, b: u8) -> u8 { if a < b { a } else { b } }
+fn lined(mark: u8) -> bool { mark == INK || mark == RULE }
+fn lighter(a: u8, b: u8) -> u8 { if a > b { a } else { b } }
+
+// Fill everything darker than its surroundings that no square of `reach` cells fits into. Pen strokes go, and the
+// edge of a large shadow stays where it is. The outer `reach` cells of the grid are only a margin.
+fn fill_strokes(mut grid: [u8], across: u64, down: u64, reach: u64) {
+    // The brightest cell of the square that starts at each cell. Each step joins two shorter spans.
+    let span: u64 = 1
+    while span < reach {
+        let step = std.num.min(span, reach - span)
+        for y in 0..down {
+            for i in y * across..y * across + across - step { grid[i] = lighter(grid[i], grid[i + step]) }
+        }
+        for i in 0..(down - step) * across { grid[i] = lighter(grid[i], grid[i + step * across]) }
+        span = span + step
+    }
+    // The darkest of the squares that cover each cell.
+    span = 1
+    while span < reach {
+        let step = std.num.min(span, reach - span)
+        for y in 0..down {
+            let i = y * across + across
+            while i > y * across + step {
+                i = i - 1
+                grid[i] = darker(grid[i], grid[i - step])
+            }
+        }
+        let i = down * across
+        while i > step * across {
+            i = i - 1
+            grid[i] = darker(grid[i], grid[i - step * across])
+        }
+        span = span + step
+    }
+}
+
+// How much light each pixel lacks next to its paper, with the three colors weighed.
+fn strengths(pixels: [u8], row_bytes: u64, width: u64, height: u64, paper: Paper, weights: [f32; 3]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(width * height, 0)
+    let cell = paper.cell
+    let total = NONE + (weights[0] + weights[1] + weights[2]) * FULL
+    let scales: Vec<f32> = Vec.filled(paper.across * 3, 0.0)
+    for y in 0..height {
+        // Blend between the centers of the squares.
+        let up = std.num.max((y.to_f32() + 0.5) / cell.to_f32() - 0.5, 0.0)
+        let j = std.num.min(up.to_u64(), paper.down - 1)
+        let next = std.num.min(j + 1, paper.down - 1)
+        let part = up - j.to_f32()
+        for i in 0..paper.across * 3 {
+            let light = paper.color[j * paper.across * 3 + i].to_f32() * (1.0 - part) + paper.color[next * paper.across * 3 + i].to_f32() * part
+            scales[i] = weights[i % 3] * FULL / std.num.max(light, 1.0)
+        }
+        let line = pixels[y * row_bytes..y * row_bytes + width * 4]
+        let marks = out.items.slice_mut(y * width, y * width + width)
+        let x: u64 = 0
+        for i in 0..paper.across + 1 {
+            // From the center of the square before to the center of this one.
+            let end = std.num.min(i * cell + cell / 2, width)
+            let a = std.num.max(i, 1) - 1
+            let b = std.num.min(i, paper.across - 1)
+            let r = scales[a * 3]
+            let g = scales[a * 3 + 1]
+            let l = scales[a * 3 + 2]
+            let dr = (scales[b * 3] - r) / cell.to_f32()
+            let dg = (scales[b * 3 + 1] - g) / cell.to_f32()
+            let dl = (scales[b * 3 + 2] - l) / cell.to_f32()
+            let t: f32 = 0.5
+            while x < end {
+                let light = line[x * 4].to_f32() * (r + dr * t) + line[x * 4 + 1].to_f32() * (g + dg * t) + line[x * 4 + 2].to_f32() * (l + dl * t)
+                marks[x] = (total - light).to_u8()
+                t = t + 1.0
+                x = x + 1
+            }
+        }
+    }
+    out
+}
+
+// The value below which this share of the counted ones lie.
+fn share(counts: [u64], part: f64) -> u64 {
+    let total: u64 = 0
+    for count in counts { total = total + count }
+    let wanted = (total.to_f64() * part).to_u64()
+    let sum: u64 = 0
+    for i in 0..counts.len() {
+        sum = sum + counts[i]
+        if sum > wanted { return i }
+    }
+    counts.len() - 1
+}
+
+// Find printed lines: thin, almost straight, and running from one side of the paper to the other. Take them out of
+// `marks`, but leave any place where the ink is stronger or thicker than the line.
+// `step` moves one pixel along the lines and `side` one pixel across them.
+fn remove_rules(mut marks: [u8], strength: [u8], length: u64, step: u64, breadth: u64, side: u64) {
+    let long = std.num.max(length, breadth)
+    let thickest = std.num.max(long / 160, 2)
+    let skip = std.num.max(length / 400, 1)
+    let middle = (length / 2).to_f32()
+    // Count thin marks along lines of 61 slopes, up to 7 degrees either way, in bands of `band` pixels.
+    let band = std.num.max(long.to_f32() / 400.0, 1.0)
+    let margin = (length.to_f32() * 0.065 / band).to_u64() + 2
+    let bands = (breadth.to_f32() / band).to_u64() + margin * 2 + 2
+    let votes: Vec<u32> = Vec.filled(bands * 61, 0)
+    let sampled: u32 = 0
+    let i: u64 = 0
+    while i < length {
+        sampled = sampled + 1
+        let run: u64 = 0
+        for j in 0..breadth + 1 {
+            if j < breadth && marks[i * step + j * side] == INK {
+                run = run + 1
+            } else {
+                if run > 0 && run <= thickest {
+                    let center = j.to_f32() - (run + 1).to_f32() / 2.0
+                    for slope in 0..61 {
+                        let place = center - (i.to_f32() - middle) * (slope.to_f32() - 30.0) * 0.004
+                        let at = (place / band + margin.to_f32()).to_u64()
+                        if at < bands { votes[slope * bands + at] = votes[slope * bands + at] + 1 }
+                    }
+                }
+                run = 0
+            }
+        }
+        i = i + skip
+    }
+    let found: Vec<(u32, u64)> = []
+    for slope in 0..61 {
+        for at in 1..bands - 1 {
+            let here = votes[slope * bands + at]
+            if here * 5 >= sampled && here >= votes[slope * bands + at - 1] && here >= votes[slope * bands + at + 1] { found.push((here, slope * bands + at)) }
+        }
+    }
+    found.sort_by { (a: (u32, u64), b: (u32, u64)) -> std.Ordering => b.0.cmp(a.0) }
+    let walks: u64 = 0
+    for tried in 0..std.num.min(found.len(), 4000) {
+        let slope = ((found[tried].1 / bands).to_f32() - 30.0) * 0.004
+        let start = ((found[tried].1 % bands).to_f32() - margin.to_f32() + 0.5) * band
+        let reach = band.to_u64() + 1
+        // Near slopes find the same line again, mostly gone by then, so look at a few places before the whole walk.
+        let seen: u64 = 0
+        for i in 0..64 {
+            let along = i * length / 64
+            let place = start + (along.to_f32() - middle) * slope
+            if place < reach.to_f32() || place + reach.to_f32() + 1.0 >= breadth.to_f32() { continue }
+            let here = false
+            for j in place.to_u64() - reach..place.to_u64() + reach + 1 {
+                if marks[along * step + j * side] == INK { here = true }
+            }
+            if here { seen = seen + 1 }
+        }
+        if seen < 4 { continue }
+        walks = walks + 1
+        if walks > 300 { return }
+        let runs: Vec<(u64, u64)> = Vec.filled(length, (0, 0))
+        let places: Vec<f32> = Vec.filled(length, -1.0)
+        let hits: Vec<bool> = Vec.filled(length, false)
+        // Follow the line from the middle to both ends, since paper is seldom flat.
+        for way in 0..2 {
+            let drift: f32 = 0.0
+            for walked in 0..(if way == 0 { length - length / 2 } else { length / 2 }) {
+                let i = if way == 0 { length / 2 + walked } else { length / 2 - 1 - walked }
+                let place = start + (i.to_f32() - middle) * slope + drift
+                if place < 0.0 || place >= breadth.to_f32() { continue }
+                let j = place.to_u64()
+                if marks[i * step + j * side] == OUTSIDE { continue }
+                places[i] = place
+                // The nearest mark within reach. Parts of the line that are gone already still count.
+                let near = breadth
+                for off in 0..reach + 1 {
+                    if near == breadth && j + off < breadth && lined(marks[i * step + (j + off) * side]) { near = j + off }
+                    if near == breadth && j >= off && lined(marks[i * step + (j - off) * side]) { near = j - off }
+                }
+                if near == breadth { continue }
+                let from = near
+                let to = near + 1
+                while from > 0 && near - from <= thickest && lined(marks[i * step + (from - 1) * side]) { from = from - 1 }
+                while to < breadth && to - near <= thickest && lined(marks[i * step + to * side]) { to = to + 1 }
+                runs[i] = (from, to)
+                if to - from > thickest { continue }
+                hits[i] = true
+                drift = drift + ((from + to).to_f32() / 2.0 - place) * 0.08
+            }
+        }
+        // It must cover most of its way across the paper, both ends included. Where it leaves by the side of the picture,
+        // the last bit is too close to the border to see.
+        let first = length
+        let last: u64 = 0
+        for i in 0..length {
+            if places[i] >= 0.0 {
+                first = std.num.min(first, i)
+                last = i + 1
+            }
+        }
+        if last <= first || (last - first) * 5 < length { continue }
+        let end = std.num.max((last - first) / 16, 1)
+        let covered: [u64; 3] = [0, 0, 0]
+        let peaks: Vec<u64> = Vec.filled(256, 0)
+        let sizes: Vec<u64> = Vec.filled(thickest + 1, 0)
+        for i in first..last {
+            if !hits[i] { continue }
+            covered[0] = covered[0] + 1
+            if i < first + end { covered[1] = covered[1] + 1 }
+            if i >= last - end { covered[2] = covered[2] + 1 }
+            let peak: u8 = 0
+            for j in runs[i].0..runs[i].1 { peak = lighter(peak, strength[i * step + j * side]) }
+            peaks[peak.to_u64()] = peaks[peak.to_u64()] + 1
+            sizes[runs[i].1 - runs[i].0] = sizes[runs[i].1 - runs[i].0] + 1
+        }
+        if covered[0] * 10 < (last - first) * 7 || (first == 0 && covered[1] * 2 < end) || (last == length && covered[2] * 2 < end) || covered[1] == 0 || covered[2] == 0 { continue }
+        let level = share(peaks, 0.5).to_f32()
+        let limit = level + std.num.max((level - NONE) * 0.35, 8.0)
+        let size = share(sizes, 0.5)
+        for i in first..last {
+            let from = runs[i].0
+            let to = runs[i].1
+            if to == from { continue }
+            let peak: u8 = 0
+            for j in from..to { peak = lighter(peak, strength[i * step + j * side]) }
+            if hits[i] && to - from <= size + 2 && peak.to_f32() <= limit {
+                for j in from..to { marks[i * step + j * side] = RULE }
+            } else if limit - NONE < (peak.to_f32() - NONE) * 0.7 {
+                // Where stronger ink crosses the line, take only what is as weak as the line and lies on it.
+                let half = size.to_f32() / 2.0 + 1.0
+                for j in from..to {
+                    let away = j.to_f32() + 0.5 - places[i]
+                    if away < half && away > -half && strength[i * step + j * side].to_f32() <= limit { marks[i * step + j * side] = RULE }
+                }
+            }
+        }
+    }
+}
+
+fn root(mut runs: Vec<Run>, i: u64) -> u64 {
+    let at = i
+    while runs[at].parent.to_u64() != at {
+        let up = runs[runs[at].parent.to_u64()].parent
+        runs[at].parent = up
+        at = up.to_u64()
+    }
+    at
+}
+
+// Turn a photo of a signature on paper into its ink on a transparent background, in place. The pixels are rows of
+// premultiplied RGBA from the top down. Every pixel gets one ink color, and an alpha from how much light it lacks
+// next to the paper around it. A picture that is transparent already keeps its pixels.
+// Write the box around the ink to `crop`, in pixels from the top left. Return 1 for a signature, 0 for none, in which
+// case the pixels are left as they are or flattened on white, and -1 when the sizes do not fit the buffer.
+@export("weaver_cutout")
+pub fn cutout(mut pixels: [u8], row_bytes: u64, width: u64, height: u64, mut crop: Cell) -> i32 {
+    crop = Cell { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    if width == 0 || height == 0 || width > 30000 || height > 30000 || width * height > 50000000 { return -1 }
+    if row_bytes < width * 4 || row_bytes > 1000000 || pixels.len() < (height - 1) * row_bytes + width * 4 { return -1 }
+
+    let clear: u64 = 0
+    let left = width
+    let top = height
+    let right: u64 = 0
+    let bottom: u64 = 0
+    for y in 0..height {
+        let line = pixels[y * row_bytes..y * row_bytes + width * 4]
+        for x in 0..width {
+            let alpha = line[x * 4 + 3]
+            if alpha < 128 { clear = clear + 1 }
+            if alpha > 8 {
+                left = std.num.min(left, x)
+                right = std.num.max(right, x + 1)
+                top = std.num.min(top, y)
+                bottom = y + 1
+            }
+        }
+    }
+    // A few clear pixels are only a photo's rounded corners.
+    if clear * 20 > width * height {
+        if right == 0 { return 0 }
+        crop = Cell { x: left.to_f64(), y: top.to_f64(), width: (right - left).to_f64(), height: (bottom - top).to_f64() }
+        return 1
+    }
+
+    // The average of each square of pixels, then the paper without its ink.
+    let long = std.num.max(width, height)
+    let cell = (long + 499) / 500
+    let across = (width + cell - 1) / cell
+    let down = (height + cell - 1) / cell
+    let paper = Paper { cell, across, down, color: Vec.filled(across * down * 3, 0) }
+    let sums: Vec<u32> = Vec.filled(across * 3, 0)
+    for j in 0..down {
+        for i in 0..across * 3 { sums[i] = 0 }
+        let rows = std.num.min(cell, height - j * cell)
+        for y in j * cell..j * cell + rows {
+            for i in 0..across {
+                let r: u32 = 0
+                let g: u32 = 0
+                let b: u32 = 0
+                for x in i * cell..std.num.min(i * cell + cell, width) {
+                    let at = y * row_bytes + x * 4
+                    if pixels[at + 3] < 255 {
+                        let white = 255 - pixels[at + 3]
+                        for c in 0..3 { pixels[at + c] = std.num.min(pixels[at + c].to_u32() + white.to_u32(), 255).to_u8() }
+                        pixels[at + 3] = 255
+                    }
+                    r = r + pixels[at].to_u32()
+                    g = g + pixels[at + 1].to_u32()
+                    b = b + pixels[at + 2].to_u32()
+                }
+                sums[i * 3] = sums[i * 3] + r
+                sums[i * 3 + 1] = sums[i * 3 + 1] + g
+                sums[i * 3 + 2] = sums[i * 3 + 2] + b
+            }
+        }
+        for i in 0..across {
+            let count = (rows * std.num.min(cell, width - i * cell)).to_u32()
+            for c in 0..3 { paper.color[(j * across + i) * 3 + c] = (sums[i * 3 + c] / count).to_u8() }
+        }
+    }
+    let lights: Vec<u64> = Vec.filled(256, 0)
+    let light: Vec<u8> = Vec.filled(across * down, 0)
+    // Repeat the border outward, so that a shadow or a stroke that reaches it seems to go on.
+    let reach = std.num.max(std.num.max(across, down) / 10, 2)
+    let wide = across + reach * 2
+    let plane: Vec<u8> = Vec.filled(wide * (down + reach * 2), 0)
+    for c in 0..3 {
+        for y in 0..down + reach * 2 {
+            let j = std.num.min(std.num.max(y, reach) - reach, down - 1)
+            for x in 0..wide { plane[y * wide + x] = paper.color[(j * across + std.num.min(std.num.max(x, reach) - reach, across - 1)) * 3 + c] }
+        }
+        fill_strokes(mut plane, wide, down + reach * 2, reach)
+        for j in 0..down {
+            for i in 0..across {
+                // The darkest neighbor, or the sharp edge of a shadow would look like a thin pen stroke.
+                let least: u8 = 255
+                for v in 0..3 {
+                    for h in 0..3 { least = darker(least, plane[(j + reach + v - 1) * wide + i + reach + h - 1]) }
+                }
+                paper.color[(j * across + i) * 3 + c] = least
+            }
+        }
+    }
+    for i in 0..light.len() {
+        light[i] = ((paper.color[i * 3].to_u32() * 3 + paper.color[i * 3 + 1].to_u32() * 4 + paper.color[i * 3 + 2].to_u32()) / 8).to_u8()
+        lights[light[i].to_u64()] = lights[light[i].to_u64()] + 1
+    }
+
+    // Paper is the brightest large thing in the picture. A table or a hand is much darker or has another color.
+    let white = share(lights, 0.85).to_u8()
+    if white < 50 { return 0 }
+    let tint: [f32; 3] = [0.0, 0.0, 0.0]
+    let whites: f32 = 0.0
+    for i in 0..light.len() {
+        if light[i] >= white - 4 && light[i] <= darker(white, 251) + 4 {
+            whites = whites + light[i].to_f32()
+            for c in 0..3 { tint[c] = tint[c] + paper.color[i * 3 + c].to_f32() }
+        }
+    }
+    for c in 0..3 { tint[c] = tint[c] / whites }
+    // Old paper and lamps are yellow, but grass and sky are no paper.
+    let warm = tint[0] >= tint[1] && tint[1] >= tint[2]
+    if std.num.max(std.num.max(tint[0], tint[1]), tint[2]) - std.num.min(std.num.min(tint[0], tint[1]), tint[2]) > (if warm { 1.0 } else { 0.4 }) { return 0 }
+    let marks: Vec<u8> = Vec.filled(width * height, BARE)
+    let other: Vec<bool> = Vec.filled(across * down, false)
+    for i in 0..other.len() {
+        other[i] = light[i].to_f32() <= white.to_f32() * 0.3
+        for c in 0..3 {
+            let apart = paper.color[i * 3 + c].to_f32() / std.num.max(light[i], 1).to_f32() - tint[c]
+            if apart > 0.22 || apart < -0.22 { other[i] = true }
+        }
+    }
+    // Where ink crosses the edge of a shadow, a few squares get a mixed color. Anything that small is still paper.
+    let seen: Vec<bool> = Vec.filled(across * down, false)
+    for i in 0..other.len() {
+        if !other[i] || seen[i] { continue }
+        let group: Vec<u64> = [i]
+        seen[i] = true
+        let next: u64 = 0
+        while next < group.len() {
+            let at = group[next]
+            next = next + 1
+            let near: [u64; 4] = [if at % across > 0 { at - 1 } else { at }, if at % across + 1 < across { at + 1 } else { at },
+                if at >= across { at - across } else { at }, if at + across < other.len() { at + across } else { at }]
+            for k in 0..4 {
+                if other[near[k]] && !seen[near[k]] {
+                    seen[near[k]] = true
+                    group.push(near[k])
+                }
+            }
+        }
+        if group.len() * 4 < reach * reach {
+            for at in group { other[at] = false }
+        }
+    }
+    let sheet: u64 = 0
+    for j in 0..down {
+        for i in 0..across {
+            if !other[j * across + i] {
+                sheet = sheet + 1
+                continue
+            }
+            // Its edge is blurred, so cover two more squares.
+            for y in (std.num.max(j, 2) - 2) * cell..std.num.min((j + 3) * cell, height) {
+                for x in (std.num.max(i, 2) - 2) * cell..std.num.min((i + 3) * cell, width) { marks[y * width + x] = OUTSIDE }
+            }
+        }
+    }
+    if sheet * 4 < across * down { return 0 }
+
+    // Anything that differs from paper by more than its grain may be ink.
+    let strength = strengths(pixels, row_bytes, width, height, paper, [0.4, 0.4, 0.2])
+    let counts: Vec<u64> = Vec.filled(256, 0)
+    for i in 0..marks.len() {
+        if marks[i] == BARE { counts[strength[i].to_u64()] = counts[strength[i].to_u64()] + 1 }
+    }
+    let base = share(counts, 0.5)
+    let grain = std.num.max((base - share(counts, 0.16)).to_f32(), 1.0)
+    // Fur, leaves and the like are rougher than any paper.
+    if grain > FULL * 0.09 { return 0 }
+    let floor = std.num.min(base.to_f32() + std.num.max(grain * 3.5, 10.0), 254.0).to_u8()
+    for i in 0..marks.len() {
+        if marks[i] == BARE && strength[i] > floor { marks[i] = INK }
+    }
+    remove_rules(mut marks, strength, width, 1, height, width)
+    remove_rules(mut marks, strength, height, width, width, 1)
+
+    // Join runs of ink that touch the row above, corners included.
+    let runs: Vec<Run> = []
+    let above: u64 = 0
+    for y in 0..height {
+        let first = runs.len()
+        let line = marks[y * width..y * width + width]
+        let x: u64 = 0
+        let over = above
+        while x < width {
+            if line[x] != INK {
+                x = x + 1
+                continue
+            }
+            let from = x
+            while x < width && line[x] == INK { x = x + 1 }
+            let me = runs.len()
+            runs.push(Run { row: y.to_u32(), from: from.to_u32(), to: x.to_u32(), parent: me.to_u32() })
+            while over < first && runs[over].to.to_u64() < from { over = over + 1 }
+            let other = over
+            while other < first && runs[other].from.to_u64() <= x {
+                let a = root(mut runs, other)
+                let b = root(mut runs, me)
+                if a < b { runs[b].parent = a.to_u32() } else { runs[a].parent = b.to_u32() }
+                other = other + 1
+            }
+        }
+        above = first
+        // Handwriting never breaks into this many pieces, but a photo of grass does.
+        if runs.len() > width * height / 24 + 1000 { return 0 }
+    }
+    let blots: Vec<Blot> = Vec.filled(runs.len(), Blot { area: 0, sum: 0, peak: 0, outline: 0, rim: 0, ruled: 0, left: width, top: height, right: 0, bottom: 0, kept: false })
+    for i in 0..runs.len() {
+        let at = root(mut runs, i)
+        let y = runs[i].row.to_u64()
+        let from = runs[i].from.to_u64()
+        let to = runs[i].to.to_u64()
+        blots[at].area = blots[at].area + to - from
+        blots[at].outline = blots[at].outline + 2
+        if from == 0 || marks[y * width + from - 1] == OUTSIDE { blots[at].rim = blots[at].rim + 1 }
+        if to == width || marks[y * width + to] == OUTSIDE { blots[at].rim = blots[at].rim + 1 }
+        if from > 0 && marks[y * width + from - 1] == RULE { blots[at].ruled = blots[at].ruled + 1 }
+        if to < width && marks[y * width + to] == RULE { blots[at].ruled = blots[at].ruled + 1 }
+        for x in from..to {
+            blots[at].sum = blots[at].sum + strength[y * width + x].to_u64()
+            blots[at].peak = lighter(blots[at].peak, strength[y * width + x])
+            let before = if y == 0 { OUTSIDE } else { marks[(y - 1) * width + x] }
+            let after = if y + 1 == height { OUTSIDE } else { marks[(y + 1) * width + x] }
+            if before != INK { blots[at].outline = blots[at].outline + 1 }
+            if after != INK { blots[at].outline = blots[at].outline + 1 }
+            if before == OUTSIDE { blots[at].rim = blots[at].rim + 1 }
+            if after == OUTSIDE { blots[at].rim = blots[at].rim + 1 }
+            if before == RULE { blots[at].ruled = blots[at].ruled + 1 }
+            if after == RULE { blots[at].ruled = blots[at].ruled + 1 }
+        }
+        blots[at].left = std.num.min(blots[at].left, from)
+        blots[at].right = std.num.max(blots[at].right, to)
+        blots[at].top = std.num.min(blots[at].top, y)
+        blots[at].bottom = std.num.max(blots[at].bottom, y + 1)
+    }
+
+    // A pen may run off the paper, but the edge of a table lies along it. Where two printed lines cross, a dark dot is left.
+    let area: u64 = 0
+    let outline: u64 = 0
+    let smallest = std.num.max(long * long / 360000, 3)
+    for blot in mut blots {
+        blot.kept = blot.area >= smallest && blot.rim * 5 < blot.outline && blot.ruled * 2 < blot.outline
+        if blot.kept {
+            area = area + blot.area
+            outline = outline + blot.outline
+        }
+    }
+    if area == 0 { return 0 }
+    let stroke = 2.0 * area.to_f64() / outline.to_f64()
+    let inks: Vec<u64> = Vec.filled(256, 0)
+    for i in 0..runs.len() {
+        if !blots[root(mut runs, i)].kept { continue }
+        for x in runs[i].from.to_u64()..runs[i].to.to_u64() {
+            let value = strength[runs[i].row.to_u64() * width + x].to_u64()
+            inks[value] = inks[value] + 1
+        }
+    }
+    let full = share(inks, 0.85).to_f32()
+    let bare = base.to_f32()
+    if full - bare < FULL * 0.17 { return 0 }
+
+    // Drop specks, faint patches, and small marks far from the largest ones.
+    let largest: u64 = 0
+    let longest: u64 = 0
+    for blot in mut blots {
+        let mean = blot.sum.to_f32() / blot.area.to_f32()
+        blot.kept = blot.kept && blot.area.to_f64() >= stroke * stroke * 0.5 && blot.peak.to_f32() - bare > (full - bare) * 0.45 && mean - bare > (full - bare) * 0.25
+        if blot.kept {
+            largest = std.num.max(largest, blot.area)
+            longest = std.num.max(longest, std.num.max(blot.right - blot.left, blot.bottom - blot.top))
+        }
+    }
+    left = width
+    top = height
+    right = 0
+    bottom = 0
+    for blot in blots {
+        if blot.kept && blot.area * 10 >= largest {
+            left = std.num.min(left, blot.left)
+            top = std.num.min(top, blot.top)
+            right = std.num.max(right, blot.right)
+            bottom = std.num.max(bottom, blot.bottom)
+        }
+    }
+    // Dirt is smaller than a signature, and has no long piece. A single straight line is an edge or a rule, and handwriting is long and thin.
+    if right == 0 || longest * 40 < long || std.num.max(right - left, bottom - top).to_f64() < stroke * 14.0 || std.num.max(right - left, bottom - top) * 20 < long || std.num.min(right - left, bottom - top) * 100 < long { return 0 }
+    let far = std.num.max(right - left, bottom - top) / 3
+    for blot in mut blots {
+        if blot.right + far < left || blot.left > right + far || blot.bottom + far < top || blot.top > bottom + far { blot.kept = false }
+    }
+
+    // The color of the strongest ink, as it would look on white paper in white light.
+    let through: [f32; 3] = [0.0, 0.0, 0.0]
+    let samples: f32 = 0.0
+    area = 0
+    for i in 0..runs.len() {
+        let y = runs[i].row.to_u64()
+        let kept = blots[root(mut runs, i)].kept
+        for x in runs[i].from.to_u64()..runs[i].to.to_u64() {
+            let at = y * width + x
+            marks[at] = if kept { KEPT } else { RULE }
+            if !kept { continue }
+            area = area + 1
+            if strength[at].to_f32() < full - (full - bare) * 0.1 { continue }
+            samples = samples + 1.0
+            for c in 0..3 { through[c] = through[c] + pixels[y * row_bytes + x * 4 + c].to_f32() / std.num.max(paper.color[(y / cell * across + x / cell) * 3 + c], 1).to_f32() }
+        }
+    }
+    if samples == 0.0 || area * 5 > sheet * cell * cell * 2 { return 0 }
+    let lack: f32 = 0.0
+    for c in 0..3 {
+        through[c] = std.num.min(through[c] / samples, 1.0)
+        lack = lack + (1.0 - through[c]) * (1.0 - through[c])
+    }
+    // Measure again with the colors this ink takes away, which finds more of it and less of anything else.
+    let weights: [f32; 3] = [(1.0 - through[0]) / lack, (1.0 - through[1]) / lack, (1.0 - through[2]) / lack]
+    let alpha = strengths(pixels, row_bytes, width, height, paper, weights)
+    let more = weights[0] + weights[1] + weights[2]
+    let zero = NONE + (bare - NONE) * more
+    let low = std.num.clamp(grain * more * 2.0 / FULL, 0.12, 0.3)
+    let scale = 255.0 / ((0.8 - low) * (FULL + NONE - zero))
+    zero = zero + low * (FULL + NONE - zero)
+
+    // Photos wash dark ink out, so take most of the gray out of its color.
+    let gray = std.num.min(std.num.min(through[0], through[1]), through[2]) * 0.7
+    let ink: [f32; 3] = [through[0] - gray, through[1] - gray, through[2] - gray]
+
+    // The soft edge of a stroke is up to two pixels wider than what was found above.
+    for i in 0..runs.len() {
+        if !blots[root(mut runs, i)].kept { continue }
+        let y = runs[i].row.to_u64()
+        for v in std.num.max(y, 2) - 2..std.num.min(y + 3, height) {
+            for x in std.num.max(runs[i].from.to_u64(), 2) - 2..std.num.min(runs[i].to.to_u64() + 2, width) {
+                if marks[v * width + x] == BARE { marks[v * width + x] = KEPT }
+            }
+        }
+    }
+    left = width
+    top = height
+    right = 0
+    bottom = 0
+    for y in 0..height {
+        for x in 0..width {
+            let at = y * row_bytes + x * 4
+            let value = if marks[y * width + x] == KEPT { std.num.clamp((alpha[y * width + x].to_f32() - zero) * scale, 0.0, 255.0) } else { 0.0 }
+            pixels[at] = (ink[0] * value + 0.5).to_u8()
+            pixels[at + 1] = (ink[1] * value + 0.5).to_u8()
+            pixels[at + 2] = (ink[2] * value + 0.5).to_u8()
+            pixels[at + 3] = (value + 0.5).to_u8()
+            if value > 24.0 {
+                left = std.num.min(left, x)
+                right = std.num.max(right, x + 1)
+                top = std.num.min(top, y)
+                bottom = y + 1
+            }
+        }
+    }
+    if right == 0 { return 0 }
+    crop = Cell { x: left.to_f64(), y: top.to_f64(), width: (right - left).to_f64(), height: (bottom - top).to_f64() }
+    1
+}
+
+// A page that gets darker to the right, with a pen stroke down and across it, and rules or a table if wanted.
+priv fn page(width: u64, height: u64, signed: bool, ruled: bool, table: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..height {
+        for x in 0..width {
+            let light = 240 - x * 100 / width + (x * 7 + y * 13) % 5
+            let color: [u64; 3] = [light, light * 9 / 10, light * 7 / 10]
+            // A zigzag, 6 pixels wide.
+            let wave = if x / 40 % 2 == 0 { x % 40 } else { 40 - x % 40 }
+            if ruled && y % 30 < 2 { color = [color[0] * 6 / 10, color[1] * 7 / 10, color[2] * 9 / 10] }
+            if signed && x >= 100 && x < 300 && y >= 80 + wave && y < 86 + wave { color = [color[0] / 8, color[1] / 6, color[2] / 2] }
+            if x < table { color = [40, 25, 15] }
+            for c in 0..3 { out.push(color[c].to_u8()) }
+            out.push(255)
+        }
+    }
+    out
+}
+
+test "ink is cut out of uneven light, rules and a table" {
+    for kind in 0..4 {
+        let pixels = page(400, 200, true, kind % 2 == 1, if kind > 1 { 30 } else { 0 })
+        let crop = Cell { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+        assert cutout(mut pixels, 1600, 400, 200, mut crop) == 1
+        assert crop.x >= 98.0 && crop.x <= 102.0 && crop.x + crop.width >= 298.0 && crop.x + crop.width <= 302.0
+        assert crop.y >= 78.0 && crop.y <= 82.0 && crop.y + crop.height >= 124.0 && crop.y + crop.height <= 128.0
+        for x in 105..295 {
+            let wave = if x / 40 % 2 == 0 { x % 40 } else { 40 - x % 40 }
+            let ink = ((83 + wave) * 400 + x) * 4
+            assert pixels[ink + 3] > 240 && pixels[ink + 2] > pixels[ink] + 60
+            assert pixels[((95 + wave) * 400 + x) * 4 + 3] == 0 && pixels[(20 * 400 + x) * 4 + 3] == 0
+        }
+    }
+}
+
+test "blank paper and rules are no signature" {
+    for kind in 0..4 {
+        let pixels = page(400, 200, false, kind % 2 == 1, if kind > 1 { 30 } else { 0 })
+        let crop = Cell { x: 1.0, y: 1.0, width: 1.0, height: 1.0 }
+        assert cutout(mut pixels, 1600, 400, 200, mut crop) == 0
+        assert crop.width == 0.0
+    }
+}
+
+test "a transparent picture keeps its pixels, and is cropped" {
+    let pixels: Vec<u8> = Vec.filled(20 * 44, 0)
+    for y in 5..9 {
+        for x in 3..8 { for c in 0..4 { pixels[y * 44 + x * 4 + c] = 90 } }
+    }
+    let before = pixels.clone()
+    let crop = Cell { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    assert cutout(mut pixels, 44, 10, 20, mut crop) == 1
+    assert pixels == before && crop.x == 3.0 && crop.y == 5.0 && crop.width == 5.0 && crop.height == 4.0
+    let nothing: Vec<u8> = Vec.filled(400, 0)
+    assert cutout(mut nothing, 40, 10, 10, mut crop) == 0
+}
+
+test "sizes that do not fit are refused, and any pixels are safe" {
+    let crop = Cell { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    let pixels: Vec<u8> = Vec.filled(400, 255)
+    let huge: u64 = 18446744073709551615
+    assert cutout(mut pixels, 40, 10, 10, mut crop) == 0
+    assert cutout(mut pixels, 40, 10, 11, mut crop) == -1 && cutout(mut pixels, 39, 10, 10, mut crop) == -1
+    assert cutout(mut pixels, 40, 0, 10, mut crop) == -1 && cutout(mut pixels, 40, 10, 0, mut crop) == -1
+    assert cutout(mut pixels, huge, 10, 10, mut crop) == -1 && cutout(mut pixels, 40, huge, 1, mut crop) == -1 && cutout(mut pixels, 40, 1, huge, mut crop) == -1
+    let seed: u64 = 7
+    for round in 0..200 {
+        let width = 1 + round * 7 % 50
+        let height = 1 + round * 11 % 40
+        let noise: Vec<u8> = []
+        for i in 0..(width * 4 + 3) * height {
+            seed = (seed * 1664525 + 1013904223) % 4294967296
+            let value = (seed >> 24).to_u8()
+            noise.push(if round % 2 == 0 { value } else if i % (width * 4 + 3) % 4 == 3 || value > 40 { 255 } else { 0 })
+        }
+        let found = cutout(mut noise, width * 4 + 3, width, height, mut crop)
+        assert found == 0 || (found == 1 && crop.width >= 1.0 && crop.x + crop.width <= width.to_f64() && crop.y + crop.height <= height.to_f64())
+    }
+}

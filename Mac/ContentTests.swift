@@ -140,7 +140,7 @@ extension Reader {
         defer { try? FileManager.default.removeItem(at: url) }
         let bytes = plainPDF(invoice, pages: 2)
         try! bytes.write(to: url)
-        _ = open(url)
+        load(read(url)!, url)
         fit()
         settle()
         editTool()

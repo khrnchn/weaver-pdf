@@ -12,7 +12,7 @@ final class EditorWindow: NSWindow {
     }
 }
 
-final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class Reader: NSObject, NSWindowDelegate {
     let window = EditorWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 740),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     let root = Workspace()
@@ -70,26 +70,23 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var cleanRevision = UUID()
     var history = [Plan]()
     var clipboard = NSPasteboard.general
-    var copied: CopiedMark?
+    static var copied: CopiedMark?
     var future = [Plan]()
     var name = "Weaver"
-    var ready = false
-    var launchURL: URL?
+    var drafts: Timer?
+    let number: Int                // Tells this window's recovery copy from the others.
+
+    init(number: Int) { self.number = number }
     var recoveryFolder = URL.applicationSupportDirectory.appendingPathComponent("Weaver PDF/Recovery")
     var draftRevision: UUID?
     var needsPassword = false
     let draftQueue = DispatchQueue(label: "local.weaver.pdf.drafts")
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        // macOS caches app icons and can show an old one. Alerts look the icon up by name, not from NSApp.
-        if let logo = Bundle.main.url(forResource: "Weaver", withExtension: "icns").flatMap(NSImage.init(contentsOf:)) {
-            NSApp.applicationIconImage = logo
-            NSImage(named: NSImage.applicationIconName)?.setName(nil)
-            logo.setName(NSImage.applicationIconName)
-        }
-        installMenus()
+    func start() {
         window.delegate = self
         window.canvas = view
+        window.tabbingIdentifier = "document"
+        window.tabbingMode = .preferred
         NotificationCenter.default.addObserver(self, selector: #selector(fieldTyped),
                                                name: NSText.didChangeNotification, object: nil)
         window.isReleasedWhenClosed = false
@@ -102,19 +99,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(searchEnded),
                                                name: .PDFDocumentDidEndFind, object: nil)
         refresh()
-        if arguments.first == "--ui-test" { ready = true; uiTest(arguments.dropFirst().first); exit(0) }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        ready = true
-        let recovered = offerDrafts()
-        if !recovered, let url = launchURL { _ = open(url) }
-        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.saveDraft() }
-    }
-
-    // Finder can deliver a file before the window exists.
-    func application(_ application: NSApplication, open urls: [URL]) {
-        guard let url = urls.first(where: \.isFileURL) else { return }
-        if ready { _ = open(url) } else { launchURL = url }
+        drafts = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.saveDraft() }
     }
 
     func windowDidResize(_ notification: Notification) { root.needsLayout = true }
@@ -134,7 +119,8 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                        #selector(highlight): .highlight, #selector(underline): .underline,
                                        #selector(strikeout): .strikeout, #selector(note): .note, #selector(penTool): .pen,
                                        #selector(boxTool): .box, #selector(sign): .sign, #selector(tick): .tick,
-                                       #selector(cross): .cross, #selector(dateTool): .date]
+                                       #selector(cross): .cross, #selector(dateTool): .date, #selector(redact): .redact,
+                                       #selector(arrowTool): .arrow, #selector(lineTool): .line]
         let modes: [Selector: Bool] = [#selector(toggleRail): showRail, #selector(find): finding,
                                        #selector(fit): fitMode == .page, #selector(fitWidth): fitMode == .width]
         for (action, button) in buttons {
@@ -164,36 +150,43 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         captureForms()
         guard window.isDocumentEdited else { clearDraft(); return true }
         let alert = NSAlert()
-        alert.messageText = "Discard unexported changes?"
+        alert.messageText = "Export your changes to “\(name)”?"
+        alert.informativeText = "They are lost if you discard them. Your original file has not changed."
+        alert.addButton(withTitle: "Export…")
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Discard")
-        guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        alert.addButton(withTitle: "Discard").hasDestructiveAction = true
+        window.makeKeyAndOrderFront(nil)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            exportCopy()
+            // Still edited if the person canceled, or while redacted pages are being redrawn.
+            return !window.isDocumentEdited
+        case .alertThirdButtonReturn: break
+        default: return false
+        }
         clearDraft()
         return true
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { canDiscard() }
-    func windowWillClose(_ notification: Notification) { window.isDocumentEdited = false }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        canDiscard() ? .terminateNow : .terminateCancel
+    func windowWillClose(_ notification: Notification) {
+        window.isDocumentEdited = false
+        drafts?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+        // AppKit and PDFKit still use the window's parts while it closes.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { desk.readers.removeAll { $0 === self } }
     }
+    func windowDidBecomeKey(_ notification: Notification) { desk.aimMenus(at: self) }
 
-    @objc func choose() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.pdf]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        _ = open(url)
-    }
+    @objc func choose() { desk.choose() }
 
-    func open(_ url: URL) -> Bool {
+    // A document ready to load, or nil after telling the person why not.
+    func read(_ url: URL) -> PDFDocument? {
         // Finder and drops can still get here while a sheet shows progress.
-        guard progressSheet == nil else { NSSound.beep(); return false }
-        guard let pdf = PDFDocument(url: url) else { warn("Choose a readable PDF."); return false }
-        guard unlock(pdf, url.lastPathComponent) else { return false }
-        guard pdf.pageCount > 0 else { warn("Choose a readable PDF."); return false }
-        guard canDiscard() else { return false }
-        load(pdf, url)
-        return true
+        guard progressSheet == nil else { NSSound.beep(); return nil }
+        guard let pdf = PDFDocument(url: url) else { warn("“\(url.lastPathComponent)” is empty, damaged or not a PDF."); return nil }
+        guard unlock(pdf, url.lastPathComponent) else { return nil }
+        guard pdf.pageCount > 0 else { warn("“\(url.lastPathComponent)” is empty, damaged or not a PDF."); return nil }
+        return pdf
     }
 
     // Asks until the password fits. Returns false if the person gives up.
@@ -250,6 +243,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.layoutDocumentView()
         if let first = view.document?.page(at: 0) { view.go(to: first) }
         window.isDocumentEdited = false
+        if arguments.isEmpty, let file = pdf.documentURL, !file.path.hasPrefix(recoveryFolder.path) { NSDocumentController.shared.noteNewRecentDocumentURL(file) }
         refresh()
     }
 
@@ -408,8 +402,15 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 let app = NSApplication.shared
 if arguments == ["--build-icon"] { try buildIcon(); exit(0) }
-let reader = Reader()
+let desk = Desk()
 app.setActivationPolicy(.regular)
-app.delegate = reader
-if arguments.first == "--ui-test" { reader.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification)) }
+app.delegate = desk
+if arguments.first == "--ui-test" {
+    desk.prepare()
+    // Nothing a test does may reach the recovery copies of the person running it.
+    desk.readers[0].drafts?.invalidate()
+    desk.readers[0].recoveryFolder = FileManager.default.temporaryDirectory.appendingPathComponent("weaver-test-\(getpid())")
+    desk.readers[0].uiTest(arguments.dropFirst().first)
+    exit(0)
+}
 app.run()
