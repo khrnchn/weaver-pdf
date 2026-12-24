@@ -83,9 +83,9 @@ private func compare(_ old: Data, _ output: PDFOutput) throws -> Compressed {
 
 extension Reader {
     // The work happens on a copy, away from the main thread. Cancel closes the sheet and drops the result.
-    func compress(_ limit: Int?, done: @escaping (Result<Compressed, Error>) -> Void) {
-        guard progressSheet == nil, let document = view.document,
-              let data = document.exportData(originals: source.map(plan.originals) ?? []) else { return }
+    func compress(_ limit: Int?, of plan: Plan? = nil, done: @escaping (Result<Compressed, Error>) -> Void) {
+        let plan = plan ?? self.plan
+        guard progressSheet == nil, let source, let document = document(of: plan), let data = document.exportData(originals: plan.originals(in: source)) else { return }
         let baseline = (try? document.documentURL?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? data.count
         let (label, bar) = openProgress()
         label.stringValue = limit.map { "Fitting under \(Weaver.sizeLabel($0))" } ?? "Compressing"
@@ -149,14 +149,14 @@ extension Reader {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let limit = sizeLimit(choice.stringValue)
         guard limit != nil || choice.stringValue == "Balanced" else { warn("Type a size such as 3 MB or 500 KB."); return }
-        compress(limit) { result in
+        finished(plan) { _, plan, notes in self.compress(limit, of: plan) { result in
             switch result {
             case let .success(done):
                 let fits = done.output.originalSize == nil
-                self.saveOutput(done.output, suffix: "Compressed", note: fits ? "It already fits, so nothing was compressed." : "Check the small print below. Images may lose detail.",
+                self.saveOutput(done.output, suffix: "Compressed", note: (fits ? "It already fits, so nothing was compressed." : "Check the small print below. Images may lose detail.") + (notes.isEmpty ? "" : "\n" + notes),
                                 missing: self.missingFields, accessory: fits ? nil : self.comparison(done))
             case let .failure(error): NSAlert(error: error).runModal()
             }
-        }
+        } }
     }
 }

@@ -70,7 +70,8 @@ extension PDFDocument {
 
     // `originals` holds the untouched page behind each page.
     func exportData(_ options: [PDFDocumentWriteOption: Any] = [:], originals: [PDFPage] = []) -> Data? {
-        guard let data = dataRepresentation(options: options) else { return nil }
+        // Until its page is redrawn, a redaction only covers. Never let one out like that.
+        guard redactedPages.isEmpty, let data = dataRepresentation(options: options) else { return nil }
         let pages = (0..<pageCount).map { page(at: $0)! }
         let widgets = pages.enumerated().flatMap { row, page in page.formWidgets.map { (row, $0) } }
         // Text boxes need a rewrite too: PDFKit leaves out the length of the fonts they embed.

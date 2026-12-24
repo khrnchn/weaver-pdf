@@ -201,7 +201,7 @@ enum Tab: Int, CaseIterable {
                                #selector(Reader.cross), #selector(Reader.dateTool), #selector(Reader.sign)]
         case .pages: return [#selector(Reader.rotate), #selector(Reader.earlier), #selector(Reader.later),
                              #selector(Reader.removePage), nil, #selector(Reader.combine), #selector(Reader.extract),
-                             #selector(Reader.splitCopy), nil, #selector(Reader.recognize)]
+                             #selector(Reader.splitCopy), nil, #selector(Reader.recognize), #selector(Reader.redact)]
         }
     }
 }
@@ -320,6 +320,7 @@ extension Reader {
         tool("Compress", "arrow.down.right.and.arrow.up.left", #selector(compressCopy), "Export a smaller copy, or one under a size you choose")
         tool("Print", "printer", #selector(printPages), "Print with your changes (⌘P)")
         tool("Read Scans", "text.viewfinder", #selector(recognize), "Make scanned pages searchable. Pages stay on this Mac.")
+        tool("Redact", "rectangle.fill", #selector(redact), "Black out something and remove it from the exported copy for good")
         tool("Rotate", "rotate.right", #selector(rotate), "Rotate selected pages clockwise (⌘R)")
         tool("Earlier", "arrow.up", #selector(earlier), "Move selected pages earlier (⇧⌘[)")
         tool("Later", "arrow.down", #selector(later), "Move selected pages later (⇧⌘])")
@@ -474,7 +475,7 @@ extension Reader {
         var caption: Int32 = 0
         let shown = weaver_style(core_state_Styled(
             selecting: tool == .select, retyping: tool == .edit, editing: view.editingMark != nil, picked: view.picked != nil,
-            replacing: view.replacing, marked: mark != nil && mark?.picture == nil, filled: mark?.fill != nil, explained: reason != nil,
+            replacing: view.replacing, marked: mark != nil && mark?.picture == nil && mark?.kind != .redact, filled: mark?.fill != nil, explained: reason != nil,
             worded: mark == nil && view.picked.flatMap(view.annotation)?.contents?.isEmpty == false,
             kind: UInt64(mark.map { Markup.Kind.allCases.firstIndex(of: $0.kind)! } ?? 0), page: page.width), &caption)
         styleBar.isHidden = shown == 0

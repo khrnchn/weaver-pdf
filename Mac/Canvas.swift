@@ -1,7 +1,7 @@
 import PDFKit
 
 enum Tool {
-    case select, text, edit, highlight, underline, strikeout, note, pen, box, sign, tick, cross, date
+    case select, text, edit, highlight, underline, strikeout, note, pen, box, sign, tick, cross, date, redact
 
     var kind: Markup.Kind? {
         switch self {
@@ -13,6 +13,7 @@ enum Tool {
         case .note: return .note
         case .pen: return .pen
         case .box: return .box
+        case .redact: return .redact
         case .sign: return .signature
         case .tick, .cross: return .check
         }
@@ -27,6 +28,7 @@ enum Tool {
         case .note: return "Click to add a note"
         case .pen: return "Draw on the page"
         case .box: return "Drag a rectangle"
+        case .redact: return "Drag over what to remove · Esc when done"
         case .tick, .cross: return "Click a box · Esc when done"
         case .date: return "Click a line or box for today’s date"
         case .sign: return "Click to sign · Esc to cancel"
@@ -295,7 +297,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         switch reader.tool {
         case .select: break
         case .highlight, .underline, .strikeout: trackText(event, from: point)
-        case .text, .box: drag = .band(page, point)
+        case .text, .box, .redact: drag = .band(page, point)
         case .pen: drag = .ink(page, [convert(point, to: page)])
         case .edit: retype(at: point, on: page)
         case .note: addNote(at: point, on: page)
@@ -403,11 +405,11 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
             let frame = CGRect(x: min(start.x, point.x), y: min(start.y, point.y),
                                width: abs(point.x - start.x), height: abs(point.y - start.y))
             let dragged = frame.width > 12 && frame.height > 12
-            if reader.tool == .box {
-                guard dragged else { return }
-                var mark = reader.newMark(.box, rect: convert(frame, to: page))
+            if reader.tool == .box || reader.tool == .redact {
+                guard reader.tool == .redact ? frame.width > 3 && frame.height > 3 : dragged else { return }
+                var mark = reader.newMark(reader.tool.kind!, rect: convert(frame, to: page))
                 mark.rect = mark.rect.intersection(page.bounds(for: .cropBox))
-                reader.insert(mark, row: document!.index(for: page))
+                reader.insert(mark, row: document!.index(for: page), pick: mark.kind == .box)
             } else { addText(dragged ? frame : nil, at: start, on: page) }
         case let .ink(page, drawn):
             guard drawn.count > 1 else { return }

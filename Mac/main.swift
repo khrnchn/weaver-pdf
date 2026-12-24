@@ -202,7 +202,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         while pdf.isLocked {
             let alert = NSAlert()
             alert.messageText = "“\(name)” needs a password"
-            alert.informativeText = wrong ? "That password did not work. Try again." : "Weaver does not store it. Copies you export will open without a password."
+            alert.informativeText = wrong ? "That password did not work. Try again." : "Weaver does not store it."
             let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 24))
             field.setAccessibilityLabel("Password")
             alert.accessoryView = field
@@ -395,11 +395,12 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func exportCopy() {
         view.finishEditing()
         captureForms()
-        guard let doc = view.document else { return }
-        if save(doc, suffix: "Weaver", of: plan) {
-            cleanRevision = plan.revision
-            window.isDocumentEdited = false
-            clearDraft()
+        let revision = plan.revision
+        finished(plan) { doc, plan, notes in
+            guard self.save(doc, suffix: "Weaver", of: plan, notes: notes) else { return }
+            self.cleanRevision = revision
+            self.window.isDocumentEdited = false
+            self.clearDraft()
         }
     }
 
