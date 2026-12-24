@@ -233,4 +233,33 @@ struct PageFile {
         if let first = objects[root]?.head.dict?["Pages"]?.ref { visit(first) }
         return result
     }
+
+    func data() -> Data {
+        var result = Data("%PDF-1.7\n".utf8)
+        var offsets = [Int: Int]()
+        for (number, object) in objects.sorted(by: { $0.key < $1.key }) {
+            offsets[number] = result.count
+            var head = object.head
+            if let stream = object.stream, case var .dict(entries) = head {
+                entries["Length"] = .number(Double(stream.count))
+                head = .dict(entries)
+            }
+            result += Data("\(number) 0 obj\n\(head.source)\n".utf8)
+            if let stream = object.stream {
+                result += Data("stream\n".utf8)
+                result += stream
+                result += Data("\nendstream\n".utf8)
+            }
+            result += Data("endobj\n".utf8)
+        }
+        let start = result.count
+        let size = (objects.keys.max() ?? 0) + 1
+        result += Data("xref\n0 \(size)\n0000000000 65535 f \n".utf8)
+        for number in 1..<size {
+            result += Data((offsets[number].map { String(format: "%010d 00000 n \n", $0) } ?? "0000000000 00000 f \n").utf8)
+        }
+        let ending = PDFNode.dict(trailer.merging(["Size": .number(Double(size))]) { $1 }).source
+        result += Data("trailer\n\(ending)\nstartxref\n\(start)\n%%EOF\n".utf8)
+        return result
+    }
 }

@@ -253,10 +253,10 @@ fn restore_text(before: [u8], after: [u8]) -> std.bytes.Bytes fails { core.pdf.T
 
 // Return the filtered file with its text readable again, which the caller frees, or null when it cannot be read.
 @export("weaver_restore_text")
-pub fn restored(before: [u8], after: [u8], mut count: u64) -> std.ffi.MutPtr<u8> needs { core.pdf.Heap } {
+pub fn restored(before: [u8], after: [u8], mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
     count = 0
-    let file = restore_text(before, after) catch { core.pdf.TextProblem { .. } => return std.ffi.MutPtr.null() }
-    core.pdf.give(file.view_of(), mut count)
+    let file = restore_text(before, after) catch { core.pdf.TextProblem { .. } => return .None }
+    .Some(core.pdf.give(file.view_of(), mut count))
 }
 
 // Choose what to do about a size limit. `sizes` is the original's size, then each attempt's.
@@ -436,7 +436,7 @@ test "subsets that disagree on a code leave it out, and bad maps are refused" {
     }
     assert meaning(fonts([("Lato", "1 beginbfrange <0005> <0001> <0041> <0001> <0009> [<0041>")]), 2)?.len() == 0
     let count: u64 = 5
-    provide { core.pdf.Heap } { assert restored(before, "not a file", mut count).is_null() && count == 0 }
+    provide { core.pdf.Heap } { assert restored(before, "not a file", mut count) is .None && count == 0 }
 }
 
 test "gentle settings first, then the smallest size" {
