@@ -7,7 +7,7 @@ build: $(BIN)
 $(BIN): LICENSE core/*.blood Mac/*.swift Makefile Mac/Info.plist
 	mkdir -p $(APP)/MacOS $(APP)/Resources .build/Weaver.iconset
 	cd core && ../.tools/blood build core.edit --emit staticlib -o ../.build/libcore.a --emit-header ../.build/core.h
-	swiftc -target arm64-apple-macosx15.0 -import-objc-header .build/core.h Mac/*.swift .build/libcore.a -o $(BIN)
+	swiftc -O -target arm64-apple-macosx15.0 -import-objc-header .build/core.h Mac/*.swift .build/libcore.a -o $(BIN)
 	cp Mac/Info.plist $(APP)/
 	mkdir -p $(APP)/Resources/Blood
 	cp LICENSE $(APP)/Resources/
