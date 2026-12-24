@@ -558,6 +558,17 @@ extension Reader {
         load(reopened, URL(fileURLWithPath: "Reopened.pdf"))
         fit()
         settle()
+        // A hollow rectangle is picked by its edge, and by its inside once it is picked. A filled one covers the page.
+        func at(_ x: CGFloat) -> Pick? { view.hit(view.convert(CGPoint(x: x, y: 195), from: view.document!.page(at: 0)!)) }
+        check(at(360) == nil, "a hollow rectangle from the file blocks the page inside it")
+        let edge = at(300)
+        guard case .original? = edge?.target else { return check(false, "the edge of a rectangle from the file cannot be picked") }
+        view.picked = edge
+        check(at(360) == edge, "a picked rectangle cannot be dragged by its inside")
+        view.picked = nil
+        view.annotation(for: edge!)!.interiorColor = .white
+        check(at(360) == edge, "a filled rectangle from the file cannot be picked")
+        view.annotation(for: edge!)!.interiorColor = nil
         press(CGPoint(x: 210, y: 300))
         guard case .original? = view.picked?.target else { return check(false, "an existing note cannot be picked") }
         pull(CGPoint(x: 210, y: 300), CGPoint(x: 260, y: 350))

@@ -215,18 +215,13 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
             let type = item.type ?? ""
             if ["Highlight", "Underline", "StrikeOut"].contains(type) != textMarks { continue }
             // An unfilled rectangle should not block the page content inside it.
-            if type == "Square", (item as? MarkAnnotation)?.mark?.id != markID(picked),
+            if type == "Square", item.interiorColor == nil, picked.flatMap(annotation) !== item,
                item.bounds.insetBy(dx: 6 / scaleFactor, dy: 6 / scaleFactor).contains(p) { continue }
             if let mark = (item as? MarkAnnotation)?.mark { return Pick(row: row, target: .mark(mark.id)) }
             guard textMarks || ["Text", "FreeText", "Ink", "Square", "Circle", "Stamp"].contains(type),
                   let i = position(of: item, row: row, page: page) else { continue }
             return Pick(row: row, target: .original(i))
         }
-        return nil
-    }
-
-    private func markID(_ pick: Pick?) -> UUID? {
-        if case let .mark(id)? = pick?.target { return id }
         return nil
     }
 
