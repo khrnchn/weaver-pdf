@@ -54,7 +54,9 @@ Drag thumbnails to reorder pages. Shift-click a range or ⌘-click individual th
 
 Use **Select** to fill PDF form fields. Click a field, or press Tab and Shift-Tab to move through text, checkboxes, radio buttons and dropdowns in the order the file lists them. Space checks a box or picks a button, and opens a dropdown. Required fields that are still empty have a red outline, and the export panel lists them. Fields that share a name fill in together.
 
-Values survive export, printing, page edits, extraction and splitting. Weaver also corrects how PDFKit saves checkboxes and radio buttons, so other apps show the same choices. It does not run calculations or scripts, so check the resulting PDF before submitting a form that relies on them. For a flat form, place a **Text Box** over a blank line.
+Values survive export, printing, page edits, extraction and splitting. Weaver also corrects how PDFKit saves checkboxes and radio buttons, so other apps show the same choices. It does not run calculations or scripts, so check the resulting PDF before submitting a form that relies on them.
+
+For a flat form with no real fields, use **Text Box** and click on a line, a row of underscores, a table cell or a row of character boxes. Text sits on the line, and characters spread one to a box. **Check**, **Cross** and **Date** snap to boxes and lines the same way, and Check and Cross preview under the pointer. Snapping reads the lines a page draws, so scans and turned pages get plain placement.
 
 Tools live in three tabs. Home has the common ones, Comment has markup and Pages has page actions. Zoom and page controls are in the bar at the bottom.
 

@@ -59,7 +59,7 @@ extension Reader {
     func uiTest(_ group: String?) {
         window.makeKeyAndOrderFront(nil)
         if group == nil || group == "layout" { layoutTest() }
-        if group == nil || group == "canvas" { zoomTest(); contentTest(); editingTest() }
+        if group == nil || group == "canvas" { zoomTest(); contentTest(); editingTest(); flatTest() }
         if group == nil || group == "pages" { organizeTest(); selectionTest(); shortPageTest(); focusTest(); printTest(); formTest(); fillTest() }
     }
 
@@ -182,17 +182,17 @@ extension Reader {
                                        timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                        eventNumber: 0, clickCount: 0, pressure: 0)!
         view.mouseMoved(with: hover)
-        let preview = view.signaturePreview!.1
+        let preview = view.stampPreview!.1
         check(preview.strokes == [stroke] && plan.marks[0]?.count == 2, "hover must not commit ink")
         capture("signature-hover")
         press(spot)
-        check(view.signaturePreview == nil && plan.marks[0]?.last?.rect == preview.rect &&
+        check(view.stampPreview == nil && plan.marks[0]?.last?.rect == preview.rect &&
               plan.marks[0]?.last?.strokes == preview.strokes, "placed ink differs from preview")
         signature = [stroke]
         use(.sign)
         view.mouseMoved(with: hover)
         view.keyDown(with: key("", code: 53, modifiers: []))
-        check(view.signaturePreview == nil && signature.isEmpty, "Escape must clear the signature preview")
+        check(view.stampPreview == nil && signature.isEmpty, "Escape must clear the signature preview")
         print("PASS: signature hover, matching placement and Escape")
         undo()
         precondition(view.document!.page(at: 0)!.annotations.filter { $0.type != "Popup" }.count == 2)

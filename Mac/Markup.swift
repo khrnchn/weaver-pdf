@@ -2,7 +2,7 @@ import PDFKit
 
 // Geometry is in PDF page coordinates, so marks follow their source page through reordering.
 struct Markup: Equatable {
-    enum Kind: String { case highlight, underline, strikeout, note, text, pen, box, signature }
+    enum Kind: String { case highlight, underline, strikeout, note, text, pen, box, signature, check }
     static let textInset: CGFloat = 2
 
     var id = UUID()
@@ -14,13 +14,15 @@ struct Markup: Equatable {
     var font = "Helvetica"
     var fill: NSColor?             // Set when a text box covers existing text.
     var turn = 0                   // Page rotation when the text was added.
+    var cells = 0                  // Character boxes the text is spread across, or 0.
     var lines = [CGRect]()         // One per highlighted, underlined or struck line.
     var strokes = [[CGPoint]]()    // Normalized to rect, so resizing scales the ink.
 
-    var resizable: Bool { [.text, .pen, .box, .signature].contains(kind) }
+    var resizable: Bool { [.text, .pen, .box, .signature, .check].contains(kind) }
     var title: String {
         switch kind {
         case .text: return fill == nil ? "Text box" : "Cover, text beneath stays"
+        case .check: return "Check mark"
         case .pen: return "Drawing"
         case .box: return "Rectangle"
         default: return kind.rawValue.capitalized
@@ -41,7 +43,7 @@ struct Markup: Equatable {
 
     func annotation() -> MarkAnnotation {
         let types: [Kind: PDFAnnotationSubtype] = [.highlight: .highlight, .underline: .underline, .strikeout: .strikeOut,
-                                                   .note: .text, .text: .freeText, .pen: .ink, .signature: .ink, .box: .square]
+                                                   .note: .text, .text: .freeText, .pen: .ink, .signature: .ink, .check: .ink, .box: .square]
         let result = MarkAnnotation(bounds: rect, forType: types[kind]!, withProperties: nil)
         result.mark = self
         result.color = color
@@ -61,7 +63,7 @@ struct Markup: Equatable {
             result.font = attributes()[.font] as? NSFont
             result.fontColor = color
             result.color = fill ?? .clear
-        case .pen, .signature, .box:
+        case .pen, .signature, .check, .box:
             let border = PDFBorder()
             border.lineWidth = size
             result.border = border
@@ -94,10 +96,16 @@ final class MarkAnnotation: PDFAnnotation {
         context.translateBy(x: bounds.midX, y: bounds.midY)
         context.rotate(by: CGFloat(mark.turn) * .pi / 180)
         let size = mark.turn % 180 == 0 ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
-        (mark.text as NSString).draw(
+        for (i, character) in mark.text.enumerated() where mark.cells > 0 {
+            let letter = String(character) as NSString, width = size.width / CGFloat(mark.cells)
+            let box = letter.size(withAttributes: mark.attributes())
+            letter.draw(at: CGPoint(x: -size.width / 2 + (CGFloat(i) + 0.5) * width - box.width / 2, y: -box.height / 2),
+                        withAttributes: mark.attributes())
+        }
+        if mark.cells == 0 { (mark.text as NSString).draw(
             with: CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
                 .insetBy(dx: Markup.textInset, dy: Markup.textInset),
-            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: mark.attributes())
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: mark.attributes()) }
         context.restoreGState()
         NSGraphicsContext.restoreGraphicsState()
     }

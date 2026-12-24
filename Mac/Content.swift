@@ -433,6 +433,7 @@ struct PageTextScan {
     var fonts = [String: PageFont]()
     var shows = [PageShow]()
     var glyphs = [PageGlyph]()
+    var rules = PageRules()
     let content: [UInt8]
     let resources: [String: PDFNode]
 
@@ -454,6 +455,7 @@ struct PageTextScan {
         var pen = CGAffineTransform.identity
         var alternates = [Bool]()
         var operands = [PDFNode]()
+        var path = [[CGPoint]](), boxes = [CGRect]()
         var lexer = PDFLexer(bytes: content)
         lexer.skipBlanks()
         var start = lexer.at
@@ -468,6 +470,28 @@ struct PageTextScan {
             case "q": saved.append(state)
             case "Q": state = saved.popLast() ?? state
             case "cm": state.ctm = matrix.concatenating(state.ctm)
+            case "m" where numbers.count == 2: path.append([CGPoint(x: numbers[0], y: numbers[1]).applying(state.ctm)])
+            case "l" where numbers.count == 2 && !path.isEmpty:
+                path[path.count - 1].append(CGPoint(x: numbers[0], y: numbers[1]).applying(state.ctm))
+            case "h": if let first = path.last?.first { path[path.count - 1].append(first) }
+            // Curves break the run of straight lines.
+            case "c" where numbers.count == 6: path.append([CGPoint(x: numbers[4], y: numbers[5]).applying(state.ctm)])
+            case "v", "y": if numbers.count == 4 { path.append([CGPoint(x: numbers[2], y: numbers[3]).applying(state.ctm)]) }
+            case "re" where numbers.count == 4:
+                boxes.append(CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3]).applying(state.ctm))
+            case "S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "n":
+                if word != "n" {
+                    for run in path {
+                        // A filled sliver is a rule too, so look at its outline as one box.
+                        let xs = run.map(\.x), ys = run.map(\.y)
+                        let box = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+                        if run.count > 3, box.width < 3 || box.height < 3 { rules.add(box) }
+                        else { for (a, b) in zip(run, run.dropFirst()) { rules.add(a, b) } }
+                    }
+                    boxes.forEach { rules.add($0) }
+                }
+                path = []
+                boxes = []
             case "BT": line = .identity; pen = .identity
             case "Tm": line = matrix; pen = matrix
             case "Td":
@@ -519,6 +543,17 @@ struct PageTextScan {
             operands = []
             lexer.skipBlanks()
             start = lexer.at
+        }
+
+        // Rows of underscores or dots are blanks to write on.
+        var run = [PageGlyph]()
+        for glyph in glyphs + [PageGlyph(show: -1, code: 0, text: "", x: 0, width: 0, at: .zero)] {
+            let leader = !glyph.text.isEmpty && glyph.text.allSatisfy { "_.…".contains($0) }
+            if leader, run.last.map({ abs($0.at.y - glyph.at.y) < 0.5 && glyph.at.x > $0.at.x }) ?? true { run.append(glyph); continue }
+            if run.count > 3, let first = run.first, let last = run.last {
+                rules.add(first.at, CGPoint(x: last.at.x + last.width * shows[last.show].scale, y: last.at.y))
+            }
+            run = leader ? [glyph] : []
         }
     }
 }

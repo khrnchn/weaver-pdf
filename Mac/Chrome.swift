@@ -178,14 +178,16 @@ enum Tab: Int, CaseIterable {
     // nil starts a new group.
     var tools: [Selector?] {
         switch self {
-        case .home: return [#selector(Reader.selectTool), #selector(Reader.editTool), #selector(Reader.textTool), nil,
+        case .home: return [#selector(Reader.selectTool), #selector(Reader.editTool), #selector(Reader.textTool),
+                            #selector(Reader.tick), nil,
                             #selector(Reader.highlight), #selector(Reader.note), #selector(Reader.penTool),
                             #selector(Reader.sign), nil,
                             #selector(Reader.combine), #selector(Reader.importImages), #selector(Reader.compressCopy),
                             #selector(Reader.printPages)]
         case .comment: return [#selector(Reader.selectTool), nil, #selector(Reader.highlight), #selector(Reader.underline),
-                               #selector(Reader.strikeout), nil, #selector(Reader.note), #selector(Reader.textTool), nil,
-                               #selector(Reader.penTool), #selector(Reader.boxTool), #selector(Reader.sign)]
+                               #selector(Reader.strikeout), #selector(Reader.note), #selector(Reader.penTool),
+                               #selector(Reader.boxTool), nil, #selector(Reader.textTool), #selector(Reader.tick),
+                               #selector(Reader.cross), #selector(Reader.dateTool), #selector(Reader.sign)]
         case .pages: return [#selector(Reader.rotate), #selector(Reader.earlier), #selector(Reader.later),
                              #selector(Reader.removePage), nil, #selector(Reader.combine), #selector(Reader.extract),
                              #selector(Reader.splitCopy)]
@@ -290,8 +292,11 @@ extension Reader {
         header.addSubview(export)
 
         tool("Select", "cursorarrow", #selector(selectTool), "Select text, or move and resize notes and text boxes (Esc)")
-        tool("Edit Text", "character.cursor.ibeam", #selector(editTool), "Click a line to retype it. The old text is covered, not deleted from the file.")
+        tool("Edit Text", "character.cursor.ibeam", #selector(editTool), "Replace the page's own text, one line at a time (⌥⌘T)")
         tool("Text Box", "textbox", #selector(textTool), "Add new text anywhere (⇧⌘T)")
+        tool("Check", "checkmark", #selector(tick), "Tick a box on a form")
+        tool("Cross", "xmark", #selector(cross), "Cross a box on a form")
+        tool("Date", "calendar", #selector(dateTool), "Add today's date to a line or a row of boxes")
         tool("Highlight", "highlighter", #selector(highlight), "Highlight text (⇧⌘H)")
         tool("Underline", "underline", #selector(underline), "Underline text (⇧⌘U)")
         tool("Strikeout", "strikethrough", #selector(strikeout), "Strike out text")
@@ -502,7 +507,7 @@ extension Reader {
             swatch.isHidden = !styling
             swatch.chosen = mark?.color == Self.palette[i]
         }
-        let sized = styling && [.text, .pen, .box, .signature].contains(mark!.kind)
+        let sized = styling && [.text, .pen, .box, .signature, .check].contains(mark!.kind)
         let size = mark.map { String(format: "%g", (Double($0.size) * 10).rounded() / 10) } ?? ""
         if sizeLabel.stringValue != size { sizeLabel.stringValue = size }
         sizeLabel.isHidden = !sized

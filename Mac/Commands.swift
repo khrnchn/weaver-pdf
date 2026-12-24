@@ -101,6 +101,10 @@ extension Reader: NSMenuItemValidation {
         add(menu, "Note", #selector(note), "n", [.command, .shift])
         add(menu, "Draw", #selector(penTool), "d", [.command, .shift])
         add(menu, "Rectangle", #selector(boxTool))
+        menu.addItem(.separator())
+        add(menu, "Check Mark", #selector(tick))
+        add(menu, "Cross", #selector(cross))
+        add(menu, "Today’s Date", #selector(dateTool))
         add(menu, "Signature…", #selector(sign))
         menu.addItem(.separator())
         add(menu, "Delete Annotation", #selector(deletePicked))
@@ -138,7 +142,7 @@ extension Reader: NSMenuItemValidation {
         switch action {
         case #selector(editTool) where !source.allowsDocumentChanges || !plan.additions.allSatisfy(\.allowsDocumentChanges):
             return false
-        case #selector(note), #selector(sign), #selector(highlight), #selector(underline), #selector(strikeout),
+        case #selector(note), #selector(sign), #selector(tick), #selector(cross), #selector(dateTool), #selector(highlight), #selector(underline), #selector(strikeout),
              #selector(textTool), #selector(editTool), #selector(penTool), #selector(boxTool):
             return source.allowsDocumentAssembly && source.allowsCommenting &&
                 plan.additions.allSatisfy { $0.allowsCommenting }

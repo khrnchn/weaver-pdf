@@ -1,12 +1,12 @@
 import PDFKit
 
 enum Tool {
-    case select, text, edit, highlight, underline, strikeout, note, pen, box, sign
+    case select, text, edit, highlight, underline, strikeout, note, pen, box, sign, tick, cross, date
 
     var kind: Markup.Kind? {
         switch self {
         case .select: return nil
-        case .text, .edit: return .text
+        case .text, .edit, .date: return .text
         case .highlight: return .highlight
         case .underline: return .underline
         case .strikeout: return .strikeout
@@ -14,6 +14,7 @@ enum Tool {
         case .pen: return .pen
         case .box: return .box
         case .sign: return .signature
+        case .tick, .cross: return .check
         }
     }
 
@@ -26,6 +27,8 @@ enum Tool {
         case .note: return "Click to add a note"
         case .pen: return "Draw on the page"
         case .box: return "Drag a rectangle"
+        case .tick, .cross: return "Click a box · Esc when done"
+        case .date: return "Click a line or box for today’s date"
         case .sign: return "Click to sign · Esc to cancel"
         }
     }
@@ -94,6 +97,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     var editingMark: Markup? { session?.mark }
     var replacing: Bool { session?.line != nil }
 
+    var rules: (page: PDFPage, rules: PageRules)?
     private var fieldFocus: PDFAnnotation? { didSet { overlay.needsDisplay = true } }
 
     func installOverlay() {
@@ -105,7 +109,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
                                                name: NSView.boundsDidChangeNotification, object: nil)
     }
 
-    func trackSignature(_ enabled: Bool) {
+    func trackStamp(_ enabled: Bool) {
         if let hoverArea { removeTrackingArea(hoverArea) }
         hoverArea = nil
         hoverPoint = nil
@@ -128,7 +132,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         guard hoverArea != nil else { super.mouseMoved(with: event); return }
         hoverPoint = convert(event.locationInWindow, from: nil)
         overlay.needsDisplay = true
-        (signaturePreview == nil ? NSCursor.arrow : NSCursor.crosshair).set()
+        (stampPreview == nil ? NSCursor.arrow : NSCursor.crosshair).set()
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -137,9 +141,9 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         overlay.needsDisplay = true
     }
 
-    var signaturePreview: (PDFPage, Markup)? {
-        guard reader?.tool == .sign, let point = hoverPoint, bounds.contains(point),
-              let page = page(for: point, nearest: false), let mark = signatureMark(at: point, on: page) else { return nil }
+    var stampPreview: (PDFPage, Markup)? {
+        guard let point = hoverPoint, bounds.contains(point),
+              let page = page(for: point, nearest: false), let mark = stampMark(at: point, on: page) else { return nil }
         return (page, mark)
     }
 
@@ -251,8 +255,16 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         case .pen: drag = .ink(page, [convert(point, to: page)])
         case .edit: retype(at: point, on: page)
         case .note: addNote(at: point, on: page)
+        case .date:
+            var (mark, _) = placed(reader.newMark(.text, rect: .zero), at: point, on: page)
+            mark.turn = (page.rotation % 360 + 360) % 360
+            mark.text = reader.today(boxes: mark.cells)
+            if mark.cells == 0 { mark.rect = placed(mark, at: point, on: page).0.rect }
+            reader.insert(mark, row: document!.index(for: page))
+        case .tick, .cross:
+            if let mark = stampMark(at: point, on: page) { reader.insert(mark, row: document!.index(for: page), pick: false) }
         case .sign:
-            if let mark = signatureMark(at: point, on: page) {
+            if let mark = stampMark(at: point, on: page) {
                 reader.insert(mark, row: document!.index(for: page))
             }
         }
@@ -300,7 +312,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         let fixed = corners(frame)[(corner + 2) % 4]
         var w = max(12, abs(point.x - fixed.x))
         var h = max(12, abs(point.y - fixed.y))
-        if let picked, let kind = reader?.mark(picked)?.kind, kind == .pen || kind == .signature {
+        if let picked, let kind = reader?.mark(picked)?.kind, kind == .pen || kind == .signature || kind == .check {
             let factor = max(w / max(1, frame.width), h / max(1, frame.height))
             w = frame.width * factor
             h = frame.height * factor
@@ -526,10 +538,9 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         guard let reader else { return }
         var mark = reader.newMark(.text, rect: .zero)
         mark.turn = (page.rotation % 360 + 360) % 360
-        let height = mark.textSize(width: 1000).height * scaleFactor
-        let start = frame ?? CGRect(x: point.x, y: point.y - height / 2, width: 60 * scaleFactor, height: height)
-        mark.rect = convert(start, to: page)
-        begin(Session(mark: mark, row: document!.index(for: page), minimumWidth: frame == nil ? 60 : nil))
+        var minimum: CGFloat?
+        if let frame { mark.rect = convert(frame, to: page) } else { (mark, minimum) = placed(mark, at: point, on: page) }
+        begin(Session(mark: mark, row: document!.index(for: page), minimumWidth: minimum))
     }
 
     private func retype(at point: NSPoint, on page: PDFPage) {
@@ -569,16 +580,33 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         begin(Session(mark: mark, row: document!.index(for: page)))
     }
 
-    private func signatureMark(at point: NSPoint, on page: PDFPage) -> Markup? {
-        guard let reader, !reader.signature.isEmpty else { return nil }
+    private func stampMark(at point: NSPoint, on page: PDFPage) -> Markup? {
+        guard let reader else { return nil }
+        let turn = (page.rotation % 360 + 360) % 360
+        let strokes = reader.tool == .tick ? Reader.tickStrokes : reader.tool == .cross ? Reader.crossStrokes : reader.signature
+        guard !strokes.isEmpty else { return nil }
+        var mark: Markup
+        if reader.tool == .sign {
         let box = convert(page.bounds(for: .cropBox), from: page)
         let width = min(162, box.width / scaleFactor, box.height * 3 / scaleFactor)
         let size = CGSize(width: width, height: width / 3)
         let frame = CGRect(x: point.x - size.width * scaleFactor / 2, y: point.y - size.height * scaleFactor / 2,
                            width: size.width * scaleFactor, height: size.height * scaleFactor)
-        var mark = reader.newMark(.signature, rect: reader.clamped(convert(frame, to: page), to: page))
-        let turn = (page.rotation % 360 + 360) % 360
-        mark.strokes = reader.signature.map { stroke in
+        mark = reader.newMark(.signature, rect: reader.clamped(convert(frame, to: page), to: page))
+        } else {
+            // Center inside a small box, otherwise under the pointer.
+            var middle = convert(point, to: page), side: CGFloat = 12
+            let found = spot(at: point, on: page)
+            var cell: CGRect?
+            if case let .box(box)? = found { cell = box }
+            if case let .boxes(boxes)? = found { cell = boxes[0] }
+            if let cell, max(cell.width, cell.height) < 45 {
+                middle = CGPoint(x: cell.midX, y: cell.midY)
+                side = min(cell.width, cell.height) * 0.7
+            }
+            mark = reader.newMark(.check, rect: reader.clamped(CGRect(x: middle.x - side / 2, y: middle.y - side / 2, width: side, height: side), to: page))
+        }
+        mark.strokes = strokes.map { stroke in
             stroke.map { p in
                 switch turn {
                 case 90: return CGPoint(x: 1 - p.y, y: p.x)
@@ -677,9 +705,17 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         if notification.object as? NSPopover === popover { finishEditing() }
     }
 
-    // Page text is a single line, so Return finishes it. Text boxes still take new lines.
+    func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString text: String?) -> Bool {
+        guard let cells = session?.mark.cells, cells > 0, let text else { return true }
+        let count = (textView.string as NSString).replacingCharacters(in: range, with: text).count
+        guard count > cells || text.contains("\n") else { return true }
+        if count > cells { NSSound.beep() }
+        return false
+    }
+
+    // Page text and character boxes are a single line, so Return finishes them. Text boxes still take new lines.
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard session?.line != nil, selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+        guard session?.line != nil || (session?.mark.cells ?? 0) > 0, selector == #selector(NSResponder.insertNewline(_:)) else { return false }
         finishEditing()
         return true
     }
@@ -693,6 +729,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     // Keep the upper left corner still while the box grows with its text.
     private func grow() {
         guard var value = session, value.mark.kind == .text, let page = document?.page(at: value.row) else { return }
+        if value.mark.cells > 0 { placeField(); return }
         let frame = convert(value.mark.rect, from: page)
         let edge = convert(page.bounds(for: .cropBox), from: page).maxX
         var width = frame.width / scaleFactor
@@ -715,6 +752,17 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         field.insertionPointColor = value.mark.color
         field.textContainerInset = NSSize(width: Markup.textInset * scaleFactor, height: Markup.textInset * scaleFactor)
         field.frame = convert(value.mark.rect, from: page)
+        if value.mark.cells > 0, let storage = field.textStorage {
+            // Show each character in its box while typing. A fixed-width font makes the spacing exact.
+            let font = NSFont.monospacedSystemFont(ofSize: value.mark.size * scaleFactor, weight: .regular)
+            let step = field.frame.width / CGFloat(value.mark.cells), letter = font.maximumAdvancement.width
+            let look: [NSAttributedString.Key: Any] = [.font: font, .kern: step - letter, .foregroundColor: value.mark.color]
+            storage.setAttributes(look, range: NSRange(location: 0, length: storage.length))
+            field.typingAttributes = look
+            field.textContainer?.widthTracksTextView = false
+            field.textContainer?.size = NSSize(width: 100_000, height: 100_000)
+            field.textContainerInset = NSSize(width: (step - letter) / 2, height: max(0, (field.frame.height - font.ascender + font.descender) / 2))
+        }
         overlay.needsDisplay = true
     }
 
@@ -785,7 +833,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     // MARK: Drawing
 
     func drawOverlay() {
-        if let (page, mark) = signaturePreview {
+        if let (page, mark) = stampPreview {
             mark.color.withAlphaComponent(0.85).setStroke()
             for stroke in mark.strokes where stroke.count > 1 {
                 let path = NSBezierPath()

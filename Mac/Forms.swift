@@ -77,7 +77,9 @@ extension PDFDocument {
     func exportData(_ options: [PDFDocumentWriteOption: Any] = [:], originals: [PDFPage] = []) -> Data? {
         guard let data = dataRepresentation(options: options) else { return nil }
         let widgets = (0..<pageCount).map { page(at: $0)!.formWidgets }
-        guard widgets.contains(where: { !$0.isEmpty }), var file = try? PageFile(data) else { return data }
+        // Text boxes need a rewrite too: PDFKit leaves out the length of the fonts they embed.
+        let drawsText = (0..<pageCount).contains { page(at: $0)!.annotations.contains { $0.type == "FreeText" } }
+        guard drawsText || widgets.contains(where: { !$0.isEmpty }), var file = try? PageFile(data) else { return data }
         file.joinFieldsToPages()
         for (row, number) in file.pages().enumerated() where widgets.indices.contains(row) {
             var untouched: PageFile?

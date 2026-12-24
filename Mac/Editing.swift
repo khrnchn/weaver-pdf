@@ -89,12 +89,12 @@ extension Reader {
         case .highlight, .note: return Self.palette[3]
         case .underline, .strikeout, .box: return Self.palette[1]
         case .pen: return Self.palette[5]
-        case .text, .signature: return Self.palette[0]
+        case .text, .signature, .check: return Self.palette[0]
         }
     }
 
     func size(_ kind: Markup.Kind) -> CGFloat {
-        sizes[kind] ?? (kind == .text ? 14 : kind == .signature ? 1.6 : 2)
+        sizes[kind] ?? (kind == .text ? 14 : kind == .signature || kind == .check ? 1.6 : 2)
     }
 
     func newMark(_ kind: Markup.Kind, rect: CGRect) -> Markup {
@@ -174,6 +174,7 @@ extension Reader {
 
     // Grow a text box downward, as seen on screen, until all of its text shows.
     private func fitText(_ mark: Markup, on page: PDFPage, widen: Bool = false) -> CGRect {
+        if mark.cells > 0 { return mark.rect }
         let frame = view.convert(mark.rect, from: page)
         let s = view.scaleFactor
         var width = frame.width / s
