@@ -2,7 +2,7 @@ import PDFKit
 
 // Lines a page draws, used to place text on forms that have no real fields.
 struct PageRules {
-    struct Edge { var at: CGFloat; var from: CGFloat; var to: CGFloat }
+    typealias Edge = core_Edge
     var level = [Edge]()      // Horizontal, at a height.
     var upright = [Edge]()    // Vertical, at a distance from the left.
 
@@ -27,28 +27,14 @@ struct PageRules {
     }
 
     func spot(at p: CGPoint) -> Spot? {
-        let rows = level.filter { $0.from - 1 <= p.x && $0.to + 1 >= p.x }.map(\.at)
-        let floor = rows.filter { $0 <= p.y }.max(), roof = rows.filter { $0 > p.y }.min()
-        if let floor, let roof, roof - floor < 60 {
-            // Neighboring boxes each draw the wall they share, so merge walls that nearly touch.
-            var walls = [CGFloat]()
-            for x in upright.filter({ $0.from <= floor + 2 && $0.to >= roof - 2 }).map(\.at).sorted() where x - (walls.last ?? -9) > 2 { walls.append(x) }
-            if let i = walls.lastIndex(where: { $0 <= p.x }), i + 1 < walls.count {
-                let width = walls[i + 1] - walls[i]
-                func fits(_ k: Int) -> Bool {
-                    walls.indices.contains(k) && walls.indices.contains(k + 1) && abs(walls[k + 1] - walls[k] - width) < width * 0.12
-                }
-                var first = i, last = i
-                while fits(first - 1) { first -= 1 }
-                while fits(last + 1) { last += 1 }
-                let boxes = (i...last).map { CGRect(x: walls[$0], y: floor, width: walls[$0 + 1] - walls[$0], height: roof - floor) }
-                if last - first >= 2, width < 45, width < (roof - floor) * 2 { return .boxes(boxes) }
-                return .box(boxes[0])
-            }
+        var cells = Array(repeating: core_Cell(), count: upright.count + 1)
+        let count = cells.withUnsafeMutableBufferPointer {
+            weaver_spot(level, level.count, upright, upright.count, p.x, p.y, $0.baseAddress, $0.count)
         }
-        // Allow a click just below the rule, and up to a line of text above it.
-        let near = level.filter { $0.to - $0.from > 20 && $0.from - 2 <= p.x && $0.to + 2 >= p.x && p.y - $0.at > -4 && p.y - $0.at < 22 }
-        return near.min { abs($0.at - p.y) < abs($1.at - p.y) }.map { .line($0.at) }
+        guard blood_last_trap_code() == 0, count >= 0 else { return nil }
+        if count == 0 { return .line(cells[0].y) }
+        let boxes = cells.prefix(max(1, Int(count) - 1)).map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+        return count == 1 ? .box(boxes[0]) : .boxes(boxes)
     }
 }
 

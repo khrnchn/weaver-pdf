@@ -1,5 +1,5 @@
 Package {
     name: "core"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["weaver_edit", "weaver_append", "weaver_extract", "weaver_move", "weaver_ink", "weaver_photo", "weaver_match"] }
+    ffi: Ffi { symbols: ["weaver_edit", "weaver_append", "weaver_extract", "weaver_move", "weaver_ink", "weaver_photo", "weaver_match", "weaver_spot"] }
 }

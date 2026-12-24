@@ -1,0 +1,128 @@
+namespace core
+
+// A straight line on a page. `at` is its height, or its distance from the left when upright.
+@repr(C) @derive(Copy)
+pub struct Edge { at: f64, from: f64, to: f64 }
+
+@repr(C) @derive(Copy)
+pub struct Cell { x: f64, y: f64, width: f64, height: f64 }
+
+// Tables often draw a side in pieces, so walk along touching pieces from one end to the other.
+fn covers(edges: [Edge], at: f64, from: f64, to: f64) -> bool {
+    let reach = from + 3.0
+    let growing = true
+    while growing && reach < to - 3.0 {
+        growing = false
+        for e in edges {
+            if e.at > at - 2.0 && e.at < at + 2.0 && e.from <= reach + 3.0 && e.to > reach {
+                reach = e.to
+                growing = true
+            }
+        }
+    }
+    reach >= to - 3.0
+}
+
+fn same_width(walls: [f64], k: u64, width: f64) -> bool {
+    let gap = walls[k + 1] - walls[k] - width
+    gap < width * 0.12 && gap > width * -0.12
+}
+
+// Find what the page offers to write on at a point.
+// Return -1 for nothing, 0 for a line at the first cell's y, 1 for a single cell, or n + 1 for n equal
+// character boxes, from the one under the point to the last.
+// `cells` needs room for one more than the number of upright edges.
+@export("weaver_spot")
+pub fn spot(level: [Edge], upright: [Edge], x: f64, y: f64, mut cells: [Cell]) -> i64 {
+    if cells.len() <= upright.len() { return -1 }
+    let floor = -1.0e9
+    let roof = 1.0e9
+    for e in level {
+        if e.from - 1.0 <= x && e.to + 1.0 >= x {
+            if e.at <= y && e.at > floor { floor = e.at }
+            if e.at > y && e.at < roof { roof = e.at }
+        }
+    }
+    if roof - floor < 60.0 {
+        let found: Vec<f64> = []
+        for e in upright {
+            if e.from <= floor + 2.0 && e.to >= roof - 2.0 {
+                let i = found.len()
+                found.push(e.at)
+                while i > 0 && found[i - 1] > e.at {
+                    found[i] = found[i - 1]
+                    i = i - 1
+                }
+                found[i] = e.at
+            }
+        }
+        // Neighboring boxes each draw the wall they share, so merge walls that nearly touch.
+        let walls: Vec<f64> = []
+        for i in 0..found.len() {
+            if walls.len() == 0 || found[i] - walls[walls.len() - 1] > 2.0 { walls.push(found[i]) }
+        }
+        let after: u64 = 0
+        while after < walls.len() && walls[after] <= x { after = after + 1 }
+        // A writing line inside a bordered section stops short of the border, so it is not a cell's side.
+        if after > 0 && after < walls.len()
+            && covers(level, floor, walls[after - 1], walls[after]) && covers(level, roof, walls[after - 1], walls[after]) {
+            let i = after - 1
+            let width = walls[after] - walls[i]
+            let first = i
+            let last = i
+            while first > 0 && same_width(walls, first - 1, width) { first = first - 1 }
+            while last + 2 < walls.len() && same_width(walls, last + 1, width) { last = last + 1 }
+            let boxes = last - first >= 2 && width < 45.0 && width < (roof - floor) * 2.0
+            if !boxes { last = i }
+            for k in i..(last + 1) {
+                cells[k - i] = Cell { x: walls[k], y: floor, width: walls[k + 1] - walls[k], height: roof - floor }
+            }
+            return if boxes { (last - i + 2).to_i64() } else { 1 }
+        }
+    }
+    // Allow a click just below the rule, and up to a line of text above it.
+    let best = 1.0e9
+    let line = 0.0
+    for e in level {
+        let up = y - e.at
+        let distance = if up < 0.0 { -up } else { up }
+        if e.to - e.from > 20.0 && e.from - 2.0 <= x && e.to + 2.0 >= x && up > -4.0 && up < 22.0 && distance < best {
+            best = distance
+            line = e.at
+        }
+    }
+    if best > 1.0e8 { return -1 }
+    cells[0] = Cell { x, y: line, width: 0.0, height: 0.0 }
+    0
+}
+
+test "a bordered section does not turn its writing lines into cells" {
+    let level: Vec<Edge> = [Edge { at: 100.0, from: 0.0, to: 500.0 }, Edge { at: 400.0, from: 0.0, to: 500.0 },
+        Edge { at: 200.0, from: 60.0, to: 480.0 }, Edge { at: 230.0, from: 60.0, to: 480.0 }]
+    let upright: Vec<Edge> = [Edge { at: 0.0, from: 100.0, to: 400.0 }, Edge { at: 500.0, from: 100.0, to: 400.0 }]
+    let blank = Cell { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    let cells: Vec<Cell> = [blank, blank, blank]
+    assert spot(level, upright, 100.0, 208.0, mut cells) == 0
+    assert cells[0].y == 200.0
+    assert spot(level, upright, 100.0, 300.0, mut cells) == -1
+}
+
+test "a side drawn in pieces still makes a cell and equal cells make character boxes" {
+    let level: Vec<Edge> = []
+    let upright: Vec<Edge> = [Edge { at: 80.0, from: 10.0, to: 30.0 }]
+    let cells: Vec<Cell> = [Cell { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }]
+    for i in 0..4 {
+        let x = i.to_f64() * 20.0
+        level.push(Edge { at: 10.0, from: x, to: x + 20.0 })
+        level.push(Edge { at: 30.0, from: x, to: x + 20.0 })
+        upright.push(Edge { at: x, from: 10.0, to: 30.0 })
+        cells.push(cells[0])
+    }
+    cells.push(cells[0])
+    assert spot(level, upright, 25.0, 20.0, mut cells) == 4
+    assert cells[0].x == 20.0 && cells[2].x == 60.0 && cells[2].width == 20.0
+    assert spot(level, upright, 70.0, 20.0, mut cells) == 2 && cells[0].x == 60.0
+    let whole: Vec<Edge> = [Edge { at: 0.0, from: 10.0, to: 30.0 }, Edge { at: 80.0, from: 10.0, to: 30.0 }]
+    assert spot(level, whole, 25.0, 20.0, mut cells) == 1
+    assert cells[0].width == 80.0
+}
