@@ -212,9 +212,8 @@ extension Reader {
     }
 
     func clamped(_ rect: CGRect, to page: PDFPage) -> CGRect {
-        let box = page.bounds(for: .cropBox)
-        return CGRect(x: max(box.minX, min(rect.minX, box.maxX - rect.width)),
-                      y: max(box.minY, min(rect.minY, box.maxY - rect.height)), width: rect.width, height: rect.height)
+        let moved = weaver_clamp(core_Cell(rect), core_Cell(page.bounds(for: .cropBox)))
+        return blood_last_trap_code() == 0 ? CGRect(moved) : rect
     }
 
     func insert(_ mark: Markup, row: Int, pick: Bool = true) {
@@ -344,23 +343,25 @@ extension Reader {
         case .width: view.autoScales = true
         case .page:
             guard let page = view.currentPage else { return }
-            let box = page.bounds(for: .cropBox).size
-            let size = page.rotation % 180 == 0 ? box : CGSize(width: box.height, height: box.width)
-            let margins = view.pageBreakMargins
-            let scale = min(view.bounds.width / (size.width + margins.left + margins.right),
-                            view.bounds.height / (size.height + margins.top + margins.bottom))
+            let box = page.bounds(for: .cropBox), margins = view.pageBreakMargins
+            let scale = weaver_fit(core_Cell(box), page.rotation % 180 != 0, view.bounds.width, view.bounds.height,
+                                   margins.left + margins.right, margins.top + margins.bottom)
+            guard blood_last_trap_code() == 0 else { return }
             view.autoScales = false
             view.scaleFactor = min(Self.maxScale, max(Self.minScale, scale))
             view.layoutDocumentView()
-            scroll(page, CGPoint(x: page.bounds(for: .cropBox).midX, y: page.bounds(for: .cropBox).midY),
-                   to: NSPoint(x: view.bounds.midX, y: view.bounds.midY))
+            scroll(page, CGPoint(x: box.midX, y: box.midY), to: NSPoint(x: view.bounds.midX, y: view.bounds.midY))
         }
     }
 
     @objc func fitWidth() { fitMode = .width; applyFit(); refresh() }
     @objc func fit() { fitMode = .page; applyFit(); refresh() }
-    @objc func larger() { zoom(to: Self.steps.first { $0 > view.scaleFactor * 1.01 } ?? Self.maxScale) }
-    @objc func smaller() { zoom(to: Self.steps.last { $0 < view.scaleFactor * 0.99 } ?? Self.minScale) }
+    @objc func larger() { stepZoom(true) }
+    @objc func smaller() { stepZoom(false) }
+    private func stepZoom(_ larger: Bool) {
+        let next = weaver_zoom_step(view.scaleFactor, larger)
+        if blood_last_trap_code() == 0 { zoom(to: next) }
+    }
     @objc func slideZoom() { zoom(to: pow(2, slider.doubleValue)) }
     @objc func pickZoom(_ sender: NSMenuItem) { zoom(to: CGFloat(sender.tag) / 100) }
     @objc func actualSize() { zoom(to: 1) }

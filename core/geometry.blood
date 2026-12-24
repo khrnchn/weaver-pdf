@@ -1,0 +1,325 @@
+namespace core
+
+// Keep a mark on its page. One that is too large lines up with the lower left corner.
+@export("weaver_clamp")
+pub fn clamp(move rect: Cell, move page: Cell) -> Cell {
+    Cell {
+        x: std.f64.max(page.x, std.f64.min(rect.x, page.x + page.width - rect.width)),
+        y: std.f64.max(page.y, std.f64.min(rect.y, page.y + page.height - rect.height)),
+        width: rect.width, height: rect.height,
+    }
+}
+
+test "marks stay on the page and large ones keep its lower left corner" {
+    let page = Cell { x: 10.0, y: 20.0, width: 100.0, height: 200.0 }
+    let out = clamp(Cell { x: 105.0, y: 0.0, width: 30.0, height: 40.0 }, page)
+    assert out.x == 80.0 && out.y == 20.0 && out.width == 30.0 && out.height == 40.0
+    let large = clamp(Cell { x: 50.0, y: 50.0, width: 300.0, height: 400.0 }, page)
+    assert large.x == 10.0 && large.y == 20.0 && large.width == 300.0
+}
+
+// Corners run counterclockwise from the lower left. Return the one whose handle is under the point, or -1.
+@export("weaver_handle")
+pub fn handle(move frame: Cell, x: f64, y: f64) -> i32 {
+    for corner in 0..4 {
+        let right = corner == 1 || corner == 2
+        let dx = x - (if right { frame.x + frame.width + 3.0 } else { frame.x - 3.0 })
+        let dy = y - (if corner >= 2 { frame.y + frame.height + 3.0 } else { frame.y - 3.0 })
+        if dx * dx + dy * dy < 81.0 { return corner.to_i32() }
+    }
+    -1
+}
+
+// Drag one corner to a point while the opposite one stays still. Ink keeps its proportions.
+@export("weaver_resize")
+pub fn resize(move frame: Cell, corner: i32, x: f64, y: f64, keep: bool) -> Cell {
+    let right = corner == 1 || corner == 2
+    let top = corner == 2 || corner == 3
+    let fixed_x = if right { frame.x } else { frame.x + frame.width }
+    let fixed_y = if top { frame.y } else { frame.y + frame.height }
+    let width = std.f64.max(12.0, std.f64.abs(x - fixed_x))
+    let height = std.f64.max(12.0, std.f64.abs(y - fixed_y))
+    if keep {
+        let factor = std.f64.max(width / std.f64.max(1.0, frame.width), height / std.f64.max(1.0, frame.height))
+        width = frame.width * factor
+        height = frame.height * factor
+    }
+    Cell {
+        x: if right { fixed_x } else { fixed_x - width },
+        y: if top { fixed_y } else { fixed_y - height },
+        width, height,
+    }
+}
+
+test "each handle resizes from its own corner" {
+    let frame = Cell { x: 100.0, y: 100.0, width: 40.0, height: 20.0 }
+    assert handle(frame, 96.0, 98.0) == 0
+    assert handle(frame, 143.0, 97.0) == 1
+    assert handle(frame, 149.0, 125.0) == 2
+    assert handle(frame, 97.0, 123.0) == 3
+    assert handle(frame, 120.0, 110.0) == -1
+    assert handle(frame, 152.0, 123.0) == -1
+    let a = resize(frame, 0, 80.0, 90.0, false)
+    assert a.x == 80.0 && a.y == 90.0 && a.width == 60.0 && a.height == 30.0
+    let b = resize(frame, 1, 160.0, 90.0, false)
+    assert b.x == 100.0 && b.y == 90.0 && b.width == 60.0 && b.height == 30.0
+    let c = resize(frame, 2, 105.0, 105.0, false)
+    assert c.x == 100.0 && c.y == 100.0 && c.width == 12.0 && c.height == 12.0
+    let d = resize(frame, 3, 60.0, 121.0, true)
+    assert d.x == 60.0 && d.y == 100.0 && d.width == 80.0 && d.height == 40.0
+}
+
+// The next zoom level in or out. A scale within 1% of a level counts as being there.
+@export("weaver_zoom_step")
+pub fn zoom_step(scale: f64, larger: bool) -> f64 {
+    let steps: [f64; 18] = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0]
+    let below = 0.1
+    for step in steps {
+        if larger && step > scale * 1.01 { return step }
+        if step < scale * 0.99 { below = step }
+    }
+    if larger { 8.0 } else { below }
+}
+
+// The scale that shows a whole page, `side` and `ends` being the space around it.
+@export("weaver_fit")
+pub fn fit(move page: Cell, turned: bool, width: f64, height: f64, side: f64, ends: f64) -> f64 {
+    let across = if turned { page.height } else { page.width }
+    let up = if turned { page.width } else { page.height }
+    std.f64.min(width / (across + side), height / (up + ends))
+}
+
+test "zoom steps past the current level and stops at the ends" {
+    assert zoom_step(1.0, true) == 1.25 && zoom_step(1.0, false) == 0.9
+    assert zoom_step(0.995, true) == 1.25 && zoom_step(1.005, false) == 0.9
+    assert zoom_step(1.1, true) == 1.25 && zoom_step(1.1, false) == 1.0
+    assert zoom_step(8.0, true) == 8.0 && zoom_step(0.1, false) == 0.1
+}
+
+test "a page fits either way up" {
+    let page = Cell { x: 5.0, y: 5.0, width: 580.0, height: 780.0 }
+    assert fit(page, false, 1200.0, 400.0, 20.0, 20.0) == 0.5
+    assert fit(page, true, 400.0, 1200.0, 20.0, 20.0) == 0.5
+}
+
+// Put a one-line text mark where the page asks for it. `frame` arrives with the size of the text, and `rise` is
+// how far its lower edge sits above a writing line. Return -1 if there is nothing to write on, 0 for a line or a cell,
+// or the number of character boxes the text is spread across, which also limit the font size.
+@export("weaver_write")
+pub fn write(level: [Edge], upright: [Edge], x: f64, y: f64, move page: Cell, rise: f64, mut frame: Cell, mut size: f64) -> i64 {
+    let cells: Vec<Cell> = Vec.with_capacity<Cell>(upright.len() + 1)
+    for _ in 0..=upright.len() { cells.push(frame) }
+    let found = spot(level, upright, x, y, mut cells)
+    if found < 0 { return -1 }
+    let first = cells[0]
+    if found > 1 {
+        let last = cells[(found - 2).to_u64()]
+        frame = Cell { x: first.x, y: first.y, width: last.x + last.width - first.x, height: first.height }
+        size = std.f64.min(size, std.f64.min(std.f64.round(first.height * 0.75), std.f64.round(first.width * 1.2)))
+        return found - 1
+    }
+    let width = std.f64.max(60.0, frame.width)
+    if found == 1 {
+        if first.height >= 40.0 || first.width <= frame.height { return -1 }
+        frame = clamp(Cell { x: std.f64.max(x, first.x + 2.0), y: first.y + first.height / 2.0 - frame.height / 2.0,
+            width, height: frame.height }, page)
+    } else {
+        frame = clamp(Cell { x, y: first.y + rise, width, height: frame.height }, page)
+    }
+    0
+}
+
+// Where a signature, or a tick or cross, goes for a point on the page.
+// A tick is centered in a small box if one is under the point. `turn` is the page's rotation in degrees.
+@export("weaver_stamp")
+pub fn stamp(level: [Edge], upright: [Edge], x: f64, y: f64, move page: Cell, turn: i32, signature: bool) -> Cell {
+    let width = 12.0
+    let height = 12.0
+    let middle_x = x
+    let middle_y = y
+    if signature {
+        let turned = turn % 180 != 0
+        let across = if turned { page.height } else { page.width }
+        let up = if turned { page.width } else { page.height }
+        let long = std.f64.min(162.0, std.f64.min(across, up * 3.0))
+        width = if turned { long / 3.0 } else { long }
+        height = if turned { long } else { long / 3.0 }
+    } else {
+        let cells: Vec<Cell> = Vec.with_capacity<Cell>(upright.len() + 1)
+        for _ in 0..=upright.len() { cells.push(page) }
+        let found = spot(level, upright, x, y, mut cells)
+        let cell = cells[0]
+        if found > 0 && cell.width < 45.0 && cell.height < 45.0 {
+            middle_x = cell.x + cell.width / 2.0
+            middle_y = cell.y + cell.height / 2.0
+            width = std.f64.min(cell.width, cell.height) * 0.7
+            height = width
+        }
+    }
+    clamp(Cell { x: middle_x - width / 2.0, y: middle_y - height / 2.0, width, height }, page)
+}
+
+test "text sits on lines, in cells and across character boxes" {
+    let level: Vec<Edge> = [Edge { at: 600.0, from: 100.0, to: 300.0 }, Edge { at: 100.0, from: 0.0, to: 60.0 },
+        Edge { at: 120.0, from: 0.0, to: 60.0 }, Edge { at: 100.0, from: 200.0, to: 280.0 }, Edge { at: 120.0, from: 200.0, to: 280.0 }]
+    let upright: Vec<Edge> = []
+    for i in 0..4 { upright.push(Edge { at: i.to_f64() * 20.0, from: 100.0, to: 120.0 }) }
+    upright.push(Edge { at: 200.0, from: 100.0, to: 120.0 })
+    upright.push(Edge { at: 280.0, from: 100.0, to: 120.0 })
+    let page = Cell { x: 0.0, y: 0.0, width: 320.0, height: 700.0 }
+    let text = Cell { x: 0.0, y: 0.0, width: 30.0, height: 16.0 }
+    let size = 14.0
+    let frame = text
+    assert write(level, upright, 150.0, 605.0, page, -3.0, mut frame, mut size) == 0
+    assert frame.x == 150.0 && frame.y == 597.0 && frame.width == 60.0 && frame.height == 16.0 && size == 14.0
+    frame = text
+    assert write(level, upright, 290.0, 605.0, page, -3.0, mut frame, mut size) == 0 && frame.x == 260.0
+    frame = text
+    assert write(level, upright, 200.5, 110.0, page, -3.0, mut frame, mut size) == 0
+    assert frame.x == 202.0 && frame.y == 102.0
+    frame = text
+    assert write(level, upright, 25.0, 110.0, page, -3.0, mut frame, mut size) == 2
+    assert frame.x == 20.0 && frame.y == 100.0 && frame.width == 40.0 && frame.height == 20.0 && size == 14.0
+    size = 30.0
+    assert write(level, upright, 25.0, 110.0, page, -3.0, mut frame, mut size) == 2 && size == 15.0
+    frame = text
+    assert write(level, upright, 150.0, 400.0, page, -3.0, mut frame, mut size) == -1
+    assert frame.width == 30.0
+    // A cell shorter than its text is no place for it.
+    frame = Cell { x: 0.0, y: 0.0, width: 30.0, height: 90.0 }
+    assert write(level, upright, 210.0, 110.0, page, -3.0, mut frame, mut size) == -1
+}
+
+test "ticks center in small boxes and signatures fit the page as it is shown" {
+    let level: Vec<Edge> = [Edge { at: 100.0, from: 50.0, to: 70.0 }, Edge { at: 110.0, from: 50.0, to: 70.0 }]
+    let upright: Vec<Edge> = [Edge { at: 50.0, from: 100.0, to: 110.0 }, Edge { at: 70.0, from: 100.0, to: 110.0 }]
+    let page = Cell { x: 0.0, y: 0.0, width: 300.0, height: 500.0 }
+    let tick = stamp(level, upright, 52.0, 101.0, page, 0, false)
+    assert tick.width == 7.0 && tick.height == 7.0 && tick.x == 56.5 && tick.y == 101.5
+    let free = stamp(level, upright, 200.0, 200.0, page, 0, false)
+    assert free.x == 194.0 && free.y == 194.0 && free.width == 12.0
+    let edge = stamp(level, upright, 299.0, 1.0, page, 0, false)
+    assert edge.x == 288.0 && edge.y == 0.0
+    let none: Vec<Edge> = []
+    let wide = stamp(none, none, 150.0, 250.0, page, 180, true)
+    assert wide.x == 69.0 && wide.y == 223.0 && wide.width == 162.0 && wide.height == 54.0
+    let tall = stamp(none, none, 150.0, 250.0, page, 90, true)
+    assert tall.x == 123.0 && tall.y == 169.0 && tall.width == 54.0 && tall.height == 162.0
+    let short = Cell { x: 0.0, y: 0.0, width: 300.0, height: 30.0 }
+    assert stamp(none, none, 150.0, 15.0, short, 0, true).width == 90.0
+}
+
+// Turn normalized ink so it reads upright on a page rotated by `turn` degrees. `points` holds x and y pairs.
+@export("weaver_turn")
+pub fn turn_ink(mut points: [f64], turn: i32) -> i32 {
+    if points.len() % 2 != 0 { return -1 }
+    for i in 0..(points.len() / 2) {
+        let x = points[i * 2]
+        let y = points[i * 2 + 1]
+        if turn == 90 {
+            points[i * 2] = 1.0 - y
+            points[i * 2 + 1] = x
+        } else if turn == 180 {
+            points[i * 2] = 1.0 - x
+            points[i * 2 + 1] = 1.0 - y
+        } else if turn == 270 {
+            points[i * 2] = y
+            points[i * 2 + 1] = 1.0 - x
+        }
+    }
+    0
+}
+
+// Find the frame around freshly drawn ink, at least a point each way, and normalize the ink to it.
+// `points` holds x and y pairs. The frame is empty if there is no ink.
+@export("weaver_drawn")
+pub fn drawn(mut points: [f64]) -> Cell {
+    if points.len() < 2 || points.len() % 2 != 0 { return Cell { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+    let left = points[0]
+    let right = left
+    let bottom = points[1]
+    let top = bottom
+    for i in 1..(points.len() / 2) {
+        left = std.f64.min(left, points[i * 2])
+        right = std.f64.max(right, points[i * 2])
+        bottom = std.f64.min(bottom, points[i * 2 + 1])
+        top = std.f64.max(top, points[i * 2 + 1])
+    }
+    let width = std.f64.max(1.0, right - left)
+    let height = std.f64.max(1.0, top - bottom)
+    for i in 0..(points.len() / 2) {
+        points[i * 2] = (points[i * 2] - left) / width
+        points[i * 2 + 1] = (points[i * 2 + 1] - bottom) / height
+    }
+    Cell { x: left, y: bottom, width, height }
+}
+
+test "ink turns with the page and four quarter turns bring it back" {
+    let points: Vec<f64> = [0.25, 0.0, 1.0, 0.5]
+    assert turn_ink(mut points, 90) == 0
+    assert points[0] == 1.0 && points[1] == 0.25 && points[2] == 0.5 && points[3] == 1.0
+    assert turn_ink(mut points, 270) == 0
+    assert points[0] == 0.25 && points[1] == 0.0
+    assert turn_ink(mut points, 180) == 0
+    assert points[0] == 0.75 && points[1] == 1.0 && points[2] == 0.0 && points[3] == 0.5
+    assert turn_ink(mut points, 0) == 0 && points[0] == 0.75
+    let odd: Vec<f64> = [0.5]
+    assert turn_ink(mut odd, 90) == -1
+}
+
+test "drawn ink is normalized to its frame and a flat line keeps some height" {
+    let points: Vec<f64> = [30.0, 50.0, 10.0, 50.0, 20.0, 50.0]
+    let frame = drawn(mut points)
+    assert frame.x == 10.0 && frame.y == 50.0 && frame.width == 20.0 && frame.height == 1.0
+    assert points[0] == 1.0 && points[1] == 0.0 && points[2] == 0.0 && points[4] == 0.5
+    let none: Vec<f64> = []
+    assert drawn(mut none).width == 0.0
+}
+
+// Lay out ribbon tools from their widths, where 0 starts a new group. `places` gets the left edge of each tool, or the
+// divider's line for a group, or -1 for what does not fit. Once one tool does not fit, all after it go under More too.
+@export("weaver_ribbon")
+pub fn ribbon(widths: [f64], window: f64, mut places: [f64]) -> i32 {
+    if widths.len() != places.len() { return -1 }
+    let needed = 8.0
+    for width in widths { needed = needed + (if width > 0.0 { width } else { 13.0 }) + 2.0 }
+    let limit = if needed <= window { window } else { window - 64.0 }
+    let x = 8.0
+    let full = false
+    let last: Option<u64> = .None
+    for i in 0..widths.len() {
+        places[i] = -1.0
+        if full { continue }
+        if widths[i] > 0.0 {
+            if x + widths[i] > limit {
+                full = true
+                continue
+            }
+            places[i] = x
+            x = x + widths[i] + 2.0
+        } else if x + 13.0 < limit {
+            places[i] = x + 5.0
+            x = x + 13.0
+            last = .Some(i)
+        }
+    }
+    // Drop a divider with no tool after it.
+    if last is .Some(i) && places[i] + 10.0 > x { places[i] = -1.0 }
+    0
+}
+
+test "the ribbon keeps order, leaves room for More and ends on a tool" {
+    let widths: Vec<f64> = [54.0, 54.0, 0.0, 60.0, 0.0, 54.0]
+    let places: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert ribbon(widths, 500.0, mut places) == 0
+    assert places[0] == 8.0 && places[1] == 64.0 && places[2] == 125.0 && places[3] == 133.0
+    assert places[4] == 200.0 && places[5] == 208.0
+    assert ribbon(widths, 268.0, mut places) == 0 && places[5] == 208.0
+    // One point short of fitting makes room for More.
+    assert ribbon(widths, 267.0, mut places) == 0
+    assert places[3] == 133.0 && places[4] == -1.0 && places[5] == -1.0
+    assert ribbon(widths, 200.0, mut places) == 0
+    assert places[1] == 64.0 && places[2] == -1.0 && places[3] == -1.0 && places[5] == -1.0
+    let few: Vec<f64> = [0.0]
+    assert ribbon(widths, 200.0, mut few) == -1
+}

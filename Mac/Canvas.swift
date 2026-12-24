@@ -58,7 +58,7 @@ final class Overlay: NSView {
 final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     private enum Drag {
         case move(CGRect, NSPoint)
-        case resize(CGRect, corner: Int)
+        case resize(CGRect, corner: Int32)
         case band(PDFPage, NSPoint)
         case ink(PDFPage, [CGPoint])
         case text(NSPoint)
@@ -230,12 +230,6 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         return nil
     }
 
-    // Corners run counterclockwise from the lower left.
-    private func corners(_ r: CGRect) -> [CGPoint] {
-        [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
-         CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
-    }
-
     private var pickedFrame: CGRect? {
         guard let picked, let page = document?.page(at: picked.row), let item = annotation(for: picked) else { return nil }
         // Ink annotations are larger than their mark, to hold the line's thickness.
@@ -252,10 +246,9 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         let point = convert(event.locationInWindow, from: nil)
         pointer = point
         if reader.tool == .select {
-            if let picked, let frame = pickedFrame, reader.mark(picked)?.resizable == true,
-               let corner = corners(frame.insetBy(dx: -3, dy: -3)).firstIndex(where: { hypot($0.x - point.x, $0.y - point.y) < 9 }) {
-                drag = .resize(frame, corner: corner)
-                return
+            if let picked, let frame = pickedFrame, reader.mark(picked)?.resizable == true {
+                let corner = weaver_handle(core_Cell(frame), point.x, point.y)
+                if blood_last_trap_code() == 0, corner >= 0 { drag = .resize(frame, corner: corner); return }
             }
             if let pick = hit(point) {
                 picked = pick
@@ -329,23 +322,13 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         case let .move(frame, start):
             guard hypot(point.x - start.x, point.y - start.y) > 2 || draggedRect != nil else { return }
             preview(frame.offsetBy(dx: point.x - start.x, dy: point.y - start.y))
-        case let .resize(frame, corner): preview(resized(frame, corner, to: point))
+        case let .resize(frame, corner):
+            let ink = picked.flatMap { reader?.mark($0) }.map { [.pen, .signature, .check].contains($0.kind) } ?? false
+            let next = weaver_resize(core_Cell(frame), corner, point.x, point.y, ink)
+            guard blood_last_trap_code() == 0 else { return }
+            preview(CGRect(next))
         }
         overlay.needsDisplay = true
-    }
-
-    private func resized(_ frame: CGRect, _ corner: Int, to point: NSPoint) -> CGRect {
-        let fixed = corners(frame)[(corner + 2) % 4]
-        var w = max(12, abs(point.x - fixed.x))
-        var h = max(12, abs(point.y - fixed.y))
-        if let picked, let kind = reader?.mark(picked)?.kind, kind == .pen || kind == .signature || kind == .check {
-            let factor = max(w / max(1, frame.width), h / max(1, frame.height))
-            w = frame.width * factor
-            h = frame.height * factor
-        }
-        let right = corner == 1 || corner == 2
-        let top = corner == 2 || corner == 3
-        return CGRect(x: right ? fixed.x : fixed.x - w, y: top ? fixed.y : fixed.y - h, width: w, height: h)
     }
 
     private func preview(_ frame: CGRect) {
@@ -394,13 +377,12 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
                 mark.rect = mark.rect.intersection(page.bounds(for: .cropBox))
                 reader.insert(mark, row: document!.index(for: page))
             } else { addText(dragged ? frame : nil, at: start, on: page) }
-        case let .ink(page, points):
+        case .ink(let page, var points):
             guard points.count > 1 else { return }
-            let xs = points.map(\.x), ys = points.map(\.y)
-            let rect = CGRect(x: xs.min()!, y: ys.min()!, width: max(1, xs.max()! - xs.min()!),
-                              height: max(1, ys.max()! - ys.min()!))
-            var mark = reader.newMark(.pen, rect: rect)
-            mark.strokes = [points.map { CGPoint(x: ($0.x - rect.minX) / rect.width, y: ($0.y - rect.minY) / rect.height) }]
+            let frame = points.withUnsafeMutableBytes { weaver_drawn($0.baseAddress!.assumingMemoryBound(to: Double.self), $0.count / 8) }
+            guard blood_last_trap_code() == 0 else { return }
+            var mark = reader.newMark(.pen, rect: CGRect(frame))
+            mark.strokes = [points]
             reader.insert(mark, row: document!.index(for: page), pick: false)
         }
     }
@@ -609,36 +591,18 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         let turn = (page.rotation % 360 + 360) % 360
         let strokes = reader.tool == .tick ? Reader.tickStrokes : reader.tool == .cross ? Reader.crossStrokes : reader.signature
         guard !strokes.isEmpty else { return nil }
-        var mark: Markup
-        if reader.tool == .sign {
-        let box = convert(page.bounds(for: .cropBox), from: page)
-        let width = min(162, box.width / scaleFactor, box.height * 3 / scaleFactor)
-        let size = CGSize(width: width, height: width / 3)
-        let frame = CGRect(x: point.x - size.width * scaleFactor / 2, y: point.y - size.height * scaleFactor / 2,
-                           width: size.width * scaleFactor, height: size.height * scaleFactor)
-        mark = reader.newMark(.signature, rect: reader.clamped(convert(frame, to: page), to: page))
-        } else {
-            // Center inside a small box, otherwise under the pointer.
-            var middle = convert(point, to: page), side: CGFloat = 12
-            let found = spot(at: point, on: page)
-            var cell: CGRect?
-            if case let .box(box)? = found { cell = box }
-            if case let .boxes(boxes)? = found { cell = boxes[0] }
-            if let cell, max(cell.width, cell.height) < 45 {
-                middle = CGPoint(x: cell.midX, y: cell.midY)
-                side = min(cell.width, cell.height) * 0.7
+        let p = convert(point, to: page), signing = reader.tool == .sign
+        let rules = signing ? PageRules() : lines(on: page) ?? PageRules()
+        let frame = weaver_stamp(rules.level, rules.level.count, rules.upright, rules.upright.count, p.x, p.y,
+                                 core_Cell(page.bounds(for: .cropBox)), Int32(turn), signing)
+        guard blood_last_trap_code() == 0 else { return nil }
+        var mark = reader.newMark(signing ? .signature : .check, rect: CGRect(frame))
+        mark.strokes = strokes
+        for i in strokes.indices {
+            let status = mark.strokes[i].withUnsafeMutableBytes {
+                weaver_turn($0.baseAddress?.assumingMemoryBound(to: Double.self), $0.count / 8, Int32(turn))
             }
-            mark = reader.newMark(.check, rect: reader.clamped(CGRect(x: middle.x - side / 2, y: middle.y - side / 2, width: side, height: side), to: page))
-        }
-        mark.strokes = strokes.map { stroke in
-            stroke.map { p in
-                switch turn {
-                case 90: return CGPoint(x: 1 - p.y, y: p.x)
-                case 180: return CGPoint(x: 1 - p.x, y: 1 - p.y)
-                case 270: return CGPoint(x: p.y, y: 1 - p.x)
-                default: return p
-                }
-            }
+            guard status == 0, blood_last_trap_code() == 0 else { return nil }
         }
         return mark
     }
@@ -894,8 +858,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
             let outline = frame.insetBy(dx: -3, dy: -3)
             NSBezierPath(rect: outline).stroke()
             if let picked, reader?.mark(picked)?.resizable == true {
-                for corner in corners(outline) {
-                    let handle = NSBezierPath(ovalIn: CGRect(x: corner.x - 4, y: corner.y - 4, width: 8, height: 8))
+                for (x, y) in [(outline.minX, outline.minY), (outline.maxX, outline.minY), (outline.maxX, outline.maxY), (outline.minX, outline.maxY)] {
+                    let handle = NSBezierPath(ovalIn: CGRect(x: x - 4, y: y - 4, width: 8, height: 8))
                     NSColor.white.setFill()
                     handle.fill()
                     handle.lineWidth = 1.5

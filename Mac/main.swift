@@ -41,7 +41,6 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     enum FitMode { case width, page, none }
     static let minScale: CGFloat = 0.1
     static let maxScale: CGFloat = 8
-    static let steps: [CGFloat] = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 8]
     var fitMode = FitMode.width
     var progressSheet: NSWindow?
     var tool = Tool.select {

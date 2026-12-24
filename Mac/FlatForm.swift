@@ -6,12 +6,6 @@ struct PageRules {
     var level = [Edge]()      // Horizontal, at a height.
     var upright = [Edge]()    // Vertical, at a distance from the left.
 
-    enum Spot: Equatable {
-        case line(CGFloat)
-        case box(CGRect)
-        case boxes([CGRect])  // Equal character boxes, from the one under the pointer to the last.
-    }
-
     mutating func add(_ a: CGPoint, _ b: CGPoint) {
         if abs(a.y - b.y) < 0.5 { level.append(Edge(at: (a.y + b.y) / 2, from: min(a.x, b.x), to: max(a.x, b.x))) }
         else if abs(a.x - b.x) < 0.5 { upright.append(Edge(at: (a.x + b.x) / 2, from: min(a.y, b.y), to: max(a.y, b.y))) }
@@ -25,22 +19,11 @@ struct PageRules {
         let corners = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
         for i in 0..<4 { add(corners[i], corners[(i + 1) % 4]) }
     }
-
-    func spot(at p: CGPoint) -> Spot? {
-        var cells = Array(repeating: core_Cell(), count: upright.count + 1)
-        let count = cells.withUnsafeMutableBufferPointer {
-            weaver_spot(level, level.count, upright, upright.count, p.x, p.y, $0.baseAddress, $0.count)
-        }
-        guard blood_last_trap_code() == 0, count >= 0 else { return nil }
-        if count == 0 { return .line(cells[0].y) }
-        let boxes = cells.prefix(max(1, Int(count) - 1)).map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
-        return count == 1 ? .box(boxes[0]) : .boxes(boxes)
-    }
 }
 
 extension DocumentView {
     // Lines are read in the page's own coordinates, so a turned page gets plain placement.
-    func spot(at point: NSPoint, on page: PDFPage) -> PageRules.Spot? {
+    func lines(on page: PDFPage) -> PageRules? {
         guard page.rotation % 360 == 0, let reader, let source = reader.source, let document,
               let origin = reader.plan.sourcePage(document.index(for: page), in: source) else { return nil }
         if rules?.page !== origin {
@@ -50,7 +33,7 @@ extension DocumentView {
             let scan = single.dataRepresentation().flatMap { try? PageFile($0) }.flatMap { try? PageTextScan($0) }
             rules = (origin, scan?.rules ?? PageRules())
         }
-        return rules!.rules.spot(at: convert(point, to: page))
+        return rules!.rules
     }
 
     // Put a one-line text mark where the page asks for it. Returns the mark, and the width it may not shrink below.
@@ -60,20 +43,20 @@ extension DocumentView {
         let size = mark.textSize(width: 100_000)
         let p = convert(point, to: page)
         let font = mark.attributes()[.font] as! NSFont
-        switch spot(at: point, on: page) {
-        case let .boxes(boxes)?:
-            mark.cells = boxes.count
-            mark.rect = boxes.dropFirst().reduce(boxes[0]) { $0.union($1) }
-            mark.size = min(mark.size, (boxes[0].height * 0.75).rounded(), (boxes[0].width * 1.2).rounded())
-            return (mark, nil)
-        case let .box(box)? where box.height < 40 && box.width > size.height:
-            mark.rect = CGRect(x: max(p.x, box.minX + 2), y: box.midY - size.height / 2, width: max(60, size.width), height: size.height)
-        case let .line(y)?:
-            mark.rect = CGRect(x: p.x, y: y + 2 + font.descender - Markup.textInset - font.leading, width: max(60, size.width), height: size.height)
-        default:
-            let height = size.height * scaleFactor
-            mark.rect = convert(CGRect(x: point.x, y: point.y - height / 2, width: max(60, size.width) * scaleFactor, height: height), to: page)
+        if let rules = lines(on: page) {
+            var frame = core_Cell(x: 0, y: 0, width: size.width, height: size.height), fitted = Double(mark.size)
+            let found = weaver_write(rules.level, rules.level.count, rules.upright, rules.upright.count, p.x, p.y,
+                                     core_Cell(page.bounds(for: .cropBox)), 2 + font.descender - Markup.textInset - font.leading,
+                                     &frame, &fitted)
+            if blood_last_trap_code() == 0, found >= 0 {
+                mark.rect = CGRect(frame)
+                mark.size = fitted
+                mark.cells = Int(found)
+                return (mark, found > 0 ? nil : 60)
+            }
         }
+        let height = size.height * scaleFactor
+        mark.rect = convert(CGRect(x: point.x, y: point.y - height / 2, width: max(60, size.width) * scaleFactor, height: height), to: page)
         if page.rotation % 360 == 0 { mark.rect = reader.clamped(mark.rect, to: page) }
         return (mark, 60)
     }

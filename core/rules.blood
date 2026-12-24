@@ -32,7 +32,6 @@ fn same_width(walls: [f64], k: u64, width: f64) -> bool {
 // Return -1 for nothing, 0 for a line at the first cell's y, 1 for a single cell, or n + 1 for n equal
 // character boxes, from the one under the point to the last.
 // `cells` needs room for one more than the number of upright edges.
-@export("weaver_spot")
 pub fn spot(level: [Edge], upright: [Edge], x: f64, y: f64, mut cells: [Cell]) -> i64 {
     if cells.len() <= upright.len() { return -1 }
     let floor = -1.0e9

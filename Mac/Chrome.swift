@@ -450,22 +450,17 @@ extension Reader {
         // Tools that do not fit move into More, in order.
         for item in ribbon.subviews { item.isHidden = true }
         overflow = []
-        var dividers = [CGFloat]()
-        let widths = tab.tools.map { action in action.map { max(54, ceil(buttons[$0]!.intrinsicContentSize.width) + 10) } ?? 13 }
-        let limit = widths.reduce(8) { $0 + $1 + 2 } <= w ? w : w - 64
-        x = 8
-        for (action, width) in zip(tab.tools, widths) {
-            guard let action else {
-                if overflow.isEmpty && x + width < limit { dividers.append(x + 5) ; x += width }
-                continue
-            }
-            if !overflow.isEmpty || x + width > limit { overflow.append(action); continue }
+        let widths: [Double] = tab.tools.map { action in action.map { max(54, ceil(buttons[$0]!.intrinsicContentSize.width) + 10) } ?? 0 }
+        var places = Array(repeating: -1.0, count: widths.count)
+        let status = places.withUnsafeMutableBufferPointer { weaver_ribbon(widths, widths.count, w, $0.baseAddress, $0.count) }
+        if status != 0 || blood_last_trap_code() != 0 { places = places.map { _ in -1 } }
+        ribbon.dividers = zip(tab.tools, places).compactMap { $0 == nil && $1 >= 0 ? $1 : nil }
+        for (i, action) in tab.tools.enumerated() {
+            guard let action else { continue }
+            if places[i] < 0 { overflow.append(action); continue }
             buttons[action]!.isHidden = false
-            place(action, x, 5, width, 48)
-            x += width + 2
+            place(action, places[i], 5, widths[i], 48)
         }
-        if let last = dividers.last, last + 10 > x { dividers.removeLast() }
-        ribbon.dividers = dividers
         buttons[#selector(more)]!.isHidden = overflow.isEmpty
         place(#selector(more), w - 62, 5, 54, 48)
 

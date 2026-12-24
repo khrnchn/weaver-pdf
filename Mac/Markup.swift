@@ -1,5 +1,13 @@
 import PDFKit
 
+extension core_Cell {
+    init(_ r: CGRect) { self.init(x: r.minX, y: r.minY, width: r.width, height: r.height) }
+}
+
+extension CGRect {
+    init(_ c: core_Cell) { self.init(x: c.x, y: c.y, width: c.width, height: c.height) }
+}
+
 // Geometry is in PDF page coordinates, so marks follow their source page through reordering.
 struct Markup: Equatable {
     enum Kind: String { case highlight, underline, strikeout, note, text, pen, box, signature, check }
