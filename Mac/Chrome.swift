@@ -181,7 +181,8 @@ enum Tab: Int, CaseIterable {
         case .home: return [#selector(Reader.selectTool), #selector(Reader.editTool), #selector(Reader.textTool), nil,
                             #selector(Reader.highlight), #selector(Reader.note), #selector(Reader.penTool),
                             #selector(Reader.sign), nil,
-                            #selector(Reader.combine), #selector(Reader.importImages), #selector(Reader.compressCopy)]
+                            #selector(Reader.combine), #selector(Reader.importImages), #selector(Reader.compressCopy),
+                            #selector(Reader.printPages)]
         case .comment: return [#selector(Reader.selectTool), nil, #selector(Reader.highlight), #selector(Reader.underline),
                                #selector(Reader.strikeout), nil, #selector(Reader.note), #selector(Reader.textTool), nil,
                                #selector(Reader.penTool), #selector(Reader.boxTool), #selector(Reader.sign)]
@@ -301,6 +302,7 @@ extension Reader {
         tool("Add PDFs", "doc.badge.plus", #selector(combine), "Append PDFs to this one (⇧⌘O)")
         tool("Images", "photo.on.rectangle", #selector(importImages), "Create a PDF from images")
         tool("Compress", "arrow.down.right.and.arrow.up.left", #selector(compressCopy), "Export a smaller copy")
+        tool("Print", "printer", #selector(printPages), "Print with your changes (⌘P)")
         tool("Rotate", "rotate.right", #selector(rotate), "Rotate selected pages clockwise (⌘R)")
         tool("Earlier", "arrow.up", #selector(earlier), "Move selected pages earlier (⇧⌘[)")
         tool("Later", "arrow.down", #selector(later), "Move selected pages later (⇧⌘])")

@@ -209,7 +209,58 @@ extension Reader {
         selectionTest()
         shortPageTest()
         focusTest()
+        printTest()
         print("PASS: window layout, appearance modes, rotate, undo and redo")
+    }
+}
+
+extension Reader {
+    // Prints to a file through the real print system. Nothing reaches a printer.
+    func printTest() {
+        load(samplePDF(["First", "Second", "Third"]), URL(fileURLWithPath: "Print.pdf"))
+        view.setCurrentSelection(view.document!.findString("First", withOptions: []).first!, animate: false)
+        highlight()
+        use(.text)
+        press(CGPoint(x: 100, y: 300))
+        view.field!.insertText("Printed box", replacementRange: NSRange(location: NSNotFound, length: 0))
+        view.finishEditing()
+        navigate(2)
+        settle()
+        change(.remove)
+        navigate(1)
+        settle()
+        change(.rotate)
+        let item = NSApp.mainMenu!.items.compactMap { $0.submenu?.item(withTitle: "Print…") }.first
+        check(item?.keyEquivalent == "p" && item?.action == #selector(printPages) && available(#selector(printPages)),
+              "Print is missing from the menu")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let job = printJob()!
+        check(job.jobTitle == "Print.pdf", "print job is called \(job.jobTitle ?? "nothing")")
+        job.showsPrintPanel = false
+        job.showsProgressPanel = false
+        job.printInfo.jobDisposition = .save
+        job.printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
+        check(job.run(), "print job failed")
+        if ProcessInfo.processInfo.environment["WEAVER_CAPTURE"] != nil {
+            try! Data(contentsOf: url).write(to: URL(fileURLWithPath: ".build/Weaver-Print-Check.pdf"))
+        }
+        let paper = PDFDocument(url: url)!
+        check(paper.pageCount == 2, "printed \(paper.pageCount) pages")
+        let first = paper.page(at: 0)!
+        check(first.string?.contains("First") == true && first.string?.contains("Printed box") == true,
+              "printed page 1 as \(first.string ?? "")")
+        check(paper.page(at: 1)!.string?.contains("Second") == true, "printed page 2 out of order")
+        // The highlight is flattened on paper, so look for its yellow.
+        let shot = NSBitmapImageRep(data: first.thumbnail(of: NSSize(width: 400, height: 560), for: .mediaBox).tiffRepresentation!)!
+        let yellow = (0..<shot.pixelsHigh).contains { y in
+            (0..<shot.pixelsWide).contains { x in
+                guard let c = shot.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return c.redComponent > 0.9 && c.greenComponent > 0.75 && c.blueComponent < 0.7
+            }
+        }
+        check(yellow, "the highlight did not print")
+        print("PASS: printed pages keep edits, order, text boxes and highlights")
     }
 }
 

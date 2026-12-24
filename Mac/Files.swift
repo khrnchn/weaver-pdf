@@ -50,6 +50,24 @@ extension Reader {
         catch { NSAlert(error: error).runModal() }
     }
 
+    @objc func printPages() {
+        view.finishEditing()
+        guard available(#selector(printPages)) else { return }
+        guard let job = printJob() else {
+            warn("Could not prepare this document for printing.")
+            return
+        }
+        job.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+
+    // Print the bytes an export would contain, so paper matches the exported file.
+    func printJob() -> NSPrintOperation? {
+        guard let bytes = view.document?.dataRepresentation(), let pdf = PDFDocument(data: bytes),
+              let job = pdf.printOperation(for: .shared, scalingMode: .pageScaleDownToFit, autoRotate: true) else { return nil }
+        job.jobTitle = name
+        return job
+    }
+
     func save(_ doc: PDFDocument, suffix: String, compress: Bool = false) -> Bool {
         do {
             let output = try PDFOutput(doc, compress: compress)

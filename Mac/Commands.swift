@@ -25,6 +25,9 @@ extension Reader: NSMenuItemValidation {
         add(file, "Split Before Selected Pages…", #selector(splitCopy))
         add(file, "Export Compressed Copy…", #selector(compressCopy))
         add(file, "Export Copy…", #selector(exportCopy), "s")
+        file.addItem(.separator())
+        add(file, "Print…", #selector(printPages), "p")
+        file.addItem(.separator())
         file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         let edit = menu("Edit")
         add(edit, "Undo", #selector(menuUndo), "z")
@@ -146,6 +149,7 @@ extension Reader: NSMenuItemValidation {
             return source.allowsDocumentAssembly && targets != IndexSet(integersIn: (count - targets.count)..<count)
         case #selector(combine), #selector(extract), #selector(rotate): return source.allowsDocumentAssembly
         case #selector(removePage): return source.allowsDocumentAssembly && targets.count < plan.pages.count
+        case #selector(printPages): return source.allowsPrinting && plan.additions.allSatisfy { $0.allowsPrinting }
         case #selector(splitCopy): return source.allowsDocumentAssembly && plan.pages.count > 1
         case #selector(previousPage), #selector(firstPage): return index > 0
         case #selector(nextPage), #selector(lastPage): return index + 1 < plan.pages.count

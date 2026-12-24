@@ -48,6 +48,7 @@ Drop one file on the welcome screen or press ⌘O. Use File → Create PDF from 
 | Draw | ⇧⌘D |
 | Move the picked item | Arrow keys, with Shift for larger steps |
 | Export a copy | ⌘S |
+| Print | ⌘P |
 
 Drag thumbnails to reorder pages. Shift-click a range or ⌘-click individual thumbnails to move or extract them together in document order. File → Split Before Selected Pages starts a new numbered file at each selected page. With the rail hidden, these commands use the current page. Move, Rotate and Remove act on the same selection, and each undoes in one step. Press Delete in the rail to remove the selected pages. Tools that do not fit in a narrow window move into More.
 
