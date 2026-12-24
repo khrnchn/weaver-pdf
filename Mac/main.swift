@@ -76,6 +76,12 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let draftQueue = DispatchQueue(label: "local.weaver.pdf.drafts")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // macOS caches app icons and can show an old one. Alerts look the icon up by name, not from NSApp.
+        if let logo = Bundle.main.url(forResource: "Weaver", withExtension: "icns").flatMap(NSImage.init(contentsOf:)) {
+            NSApp.applicationIconImage = logo
+            NSImage(named: NSImage.applicationIconName)?.setName(nil)
+            logo.setName(NSImage.applicationIconName)
+        }
         installMenus()
         window.delegate = self
         window.canvas = view

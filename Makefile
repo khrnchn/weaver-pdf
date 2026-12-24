@@ -15,6 +15,8 @@ $(BIN): LICENSE core/*.blood Mac/*.swift Makefile Mac/Info.plist
 	$(BIN) --build-icon
 	iconutil -c icns .build/Weaver.iconset -o $(APP)/Resources/Weaver.icns
 	codesign --force --sign - .build/Weaver.app
+	touch .build/Weaver.app
+	/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f .build/Weaver.app
 run: build
 	open .build/Weaver.app
 test: build

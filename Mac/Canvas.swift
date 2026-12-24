@@ -105,8 +105,33 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         overlay.frame = bounds
         overlay.autoresizingMask = [.width, .height]
         addSubview(overlay)
+        let beforeCommit = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_999_999) { [weak self] _, _ in
+            self?.sharpenMarks()
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), beforeCommit, .commonModes)
         NotificationCenter.default.addObserver(self, selector: #selector(moved),
                                                name: NSView.boundsDidChangeNotification, object: nil)
+    }
+
+    // PDFKit draws each annotation in a layer of its own at one pixel per point, then stretches it with the zoom.
+    // Runs just before Core Animation shows a frame, since PDFKit makes these layers whenever it likes.
+    func sharpenMarks() {
+        guard let layer, let window else { return }
+        let page = scaleFactor * window.backingScaleFactor
+        func visit(_ layer: CALayer) {
+            if String(describing: type(of: layer)) == "PDFPageLayerAnnotationEffect" {
+                // Hold back page-sized marks at high zoom to about 64 MB each.
+                let area = max(1, layer.bounds.width * layer.bounds.height)
+                let scale = max(1, min(page, sqrt(16_000_000 / area)))
+                if abs(layer.contentsScale - scale) > 0.01 {
+                    layer.contentsScale = scale
+                    layer.setNeedsDisplay()
+                }
+                return
+            }
+            layer.sublayers?.forEach(visit)
+        }
+        visit(layer)
     }
 
     func trackStamp(_ enabled: Bool) {
