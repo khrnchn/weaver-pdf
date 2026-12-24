@@ -29,31 +29,43 @@ Drop one file on the welcome screen or press ⌘O. Use File → Create PDF from 
 | First or last page | Home or End, or ⌥⌘[ or ⌥⌘] |
 | Go to a page | ⌘L, type a number, Return |
 | Find text | ⌘F, then ⌘G or ⇧⌘G, Esc to close |
-| Zoom out, zoom in, auto-fit | ⌘−, ⌘=, ⌘0 |
-| Rotate clockwise | ⌘R |
-| Move earlier or later | ⇧⌘[ or ⇧⌘] |
-| Remove current page | ⌘Delete |
+| Zoom out or in | ⌘− or ⌘+, or pinch, or ⌘-scroll |
+| Actual size, fit page, fit width | ⌘1, ⌘0, ⌘2 |
+| Rotate selected pages | ⌘R |
+| Move selected pages earlier or later | ⇧⌘[ or ⇧⌘] |
+| Remove selected pages | ⌘Delete |
 | Undo or redo | ⌘Z or ⇧⌘Z |
 | Append PDFs | ⇧⌘O |
 | Extract selected pages | ⇧⌘E |
-| Highlight selected text | ⇧⌘H |
+| Edit existing text | ⌥⌘T |
+| Add a text box | ⇧⌘T |
+| Highlight or underline | ⇧⌘H or ⇧⌘U |
 | Add a note | ⇧⌘N |
+| Draw | ⇧⌘D |
+| Move the picked item | Arrow keys, with Shift for larger steps |
 | Export a copy | ⌘S |
 
-Shift-click a range or ⌘-click individual thumbnails to extract them together in document order. With the rail hidden, extraction uses the current page. Move, rotate and remove act on the current page. The ellipsis menu keeps actions available in narrow windows.
+Drag thumbnails to reorder pages. Shift-click a range or ⌘-click individual thumbnails to move or extract them together in document order. File → Split Before Selected Pages starts a new numbered file at each selected page. With the rail hidden, these commands use the current page. Move, Rotate and Remove act on the same selection, and each undoes in one step. Press Delete in the rail to remove the selected pages. Tools that do not fit in a narrow window move into More.
 
-Use Markup → Draw Signature for an ink annotation. Click the page to place a note or signature, press Return to center it, or Esc to cancel. Ink signatures have no cryptographic signing function.
+Tools live in three tabs. Home has the common ones, Comment has markup and Pages has page actions. Zoom and page controls are in the bar at the bottom.
 
-Use File → Export Compressed Copy for lossy screen optimization. The save panel reports sizes. Weaver declines a compressed copy that would be larger or unchanged. Extraction and compression leave the working document's unsaved state intact.
+With Select, click a note, text box, drawing, rectangle, signature or highlight to pick it. Drag to move it, drag a corner to resize it, double-click to edit its text and press Delete to remove it. Highlights stay on their text. A bar near the bottom of the page sets color, size and font. Notes and drawings saved by other apps can be moved and deleted too.
+
+Edit Text covers a line with a matching background and lets you retype it. **The original text stays in the file and can still be searched or copied, so do not use it to hide private information.** Some embedded fonts are not recognized. Use the font menu to pick a closer match.
+
+Ink signatures have no cryptographic signing function.
+
+Use File → Export Compressed Copy for lossy screen optimization. The save panel reports sizes. Weaver declines a compressed copy that would be larger or unchanged. Extraction, splitting and compression leave the working document's unsaved state intact.
 
 ## Local automation
 
-Use explicit new output paths. Page numbers start at 1. Extraction follows document order. Rotate turns the requested pages clockwise by 90 degrees.
+Use explicit new output paths. Page numbers start at 1. Extraction follows document order. Rotate turns the requested pages clockwise by 90 degrees. Split starts a new file at each listed page, so the example writes `part-1.pdf` and `part-2.pdf`.
 
 ```sh
 weaver=.build/Weaver.app/Contents/MacOS/Weaver
 "$weaver" --cli combine --output combined.pdf a.pdf b.pdf
 "$weaver" --cli extract --output subset.pdf --pages 1,3 combined.pdf
+"$weaver" --cli split --output part.pdf --pages 2 combined.pdf
 "$weaver" --cli rotate --output rotated.pdf --pages 1 subset.pdf
 "$weaver" --cli compress --output small.pdf combined.pdf
 "$weaver" --cli images --output photos.pdf a.jpg b.png

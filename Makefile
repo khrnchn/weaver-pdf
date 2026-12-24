@@ -25,5 +25,6 @@ dmg: test
 	codesign --verify --deep --strict .build/Weaver.app
 	mkdir -p .build/package
 	ditto .build/Weaver.app .build/package/Weaver.app
+	ln -sfn /Applications .build/package/Applications
 	hdiutil create -ov -format UDZO -volname "Weaver PDF" -srcfolder .build/package .build/Weaver.dmg
 	hdiutil verify .build/Weaver.dmg
