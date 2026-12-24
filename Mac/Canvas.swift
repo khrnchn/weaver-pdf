@@ -102,6 +102,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     var replacing: Bool { session?.line != nil }
 
     var rules: (page: PDFPage, rules: PageRules)?
+    private var typing: PDFAnnotation?
+    var full: (text: NSTextView, string: String)? { didSet { overlay.needsDisplay = true } }
     private var fieldFocus: PDFAnnotation? { didSet { overlay.needsDisplay = true } }
 
     func installOverlay() {
@@ -501,7 +503,14 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     func formKey(_ event: NSEvent) -> Bool {
         guard let reader, reader.tool == .select, field == nil, document != nil,
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
+        // PDFKit closes the field being typed in when it first shows another page. Open it again.
+        if let window, window.firstResponder === window, let typing, let page = typing.page, page.document === document,
+           bounds.contains(convert(typing.bounds, from: page)) {
+            press(typing)
+            (window.firstResponder as? NSTextView)?.moveToEndOfDocument(nil)
+        }
         let current = focusedField
+        typing = current?.widgetFieldType == .text ? current : nil
         guard current != nil || window?.firstResponder === self else { return false }
         if event.keyCode == 48 { return moveField(from: current, by: event.modifierFlags.contains(.shift) ? -1 : 1) }
         guard let current, current === fieldFocus else { return false }
@@ -539,6 +548,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         if !bounds.insetBy(dx: 0, dy: 20).contains(convert(field.bounds, from: page)) {
             go(to: field.bounds.insetBy(dx: 0, dy: -60), on: page)
         }
+        typing = field.widgetFieldType == .text ? field : nil
         if field.widgetFieldType == .text { fieldFocus = nil; press(field) } else {
             fieldFocus = field
             NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [
@@ -870,6 +880,15 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     // MARK: Drawing
 
     func drawOverlay() {
+        if let full, full.text === window?.firstResponder, full.text.string == full.string {
+            let words = NSAttributedString(string: "Field is full. The last letters were not added.",
+                                           attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white])
+            let area = convert(full.text.bounds, from: full.text), size = words.size()
+            let place = CGPoint(x: min(max(area.minX, 8), bounds.maxX - size.width - 20), y: area.minY - size.height - 12)
+            Reader.palette[1].setFill()
+            NSBezierPath(roundedRect: CGRect(x: place.x, y: place.y, width: size.width + 12, height: size.height + 6), xRadius: 5, yRadius: 5).fill()
+            words.draw(at: CGPoint(x: place.x + 6, y: place.y + 3))
+        }
         if let (page, mark) = stampPreview {
             if let picture = mark.picture, let context = NSGraphicsContext.current?.cgContext {
                 // Upright on screen, whichever way the page is turned.

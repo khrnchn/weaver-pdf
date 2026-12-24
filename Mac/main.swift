@@ -8,7 +8,21 @@ final class EditorWindow: NSWindow {
     weak var canvas: DocumentView?
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, canvas?.formKey(event) == true { return }
-        super.sendEvent(event)
+        // PDFKit drops a letter that does not fit its field, but takes a narrower one after it, which garbles numbers.
+        // Take nothing more until something is deleted.
+        let key = event.type == .keyDown ? event.characters?.unicodeScalars.first?.value ?? 0 : 0
+        guard let canvas, key >= 32, key != 127, !(0xF700...0xF8FF).contains(key), event.modifierFlags.isDisjoint(with: [.command, .control]),
+              let text = firstResponder as? NSTextView, text !== canvas.field, let pages = canvas.documentView, text.isDescendant(of: pages),
+              !text.hasMarkedText(), text.selectedRange().length == 0 else { super.sendEvent(event); return }
+        let before = text.string
+        if canvas.full?.text !== text || canvas.full?.string != before {
+            canvas.full = nil
+            super.sendEvent(event)
+            guard text.string == before, !text.hasMarkedText() else { return }
+            canvas.full = (text, before)
+            NSAccessibility.post(element: text, notification: .announcementRequested, userInfo: [.announcement: "This field is full"])
+        }
+        NSSound.beep()
     }
 }
 
@@ -304,7 +318,7 @@ final class Reader: NSObject, NSWindowDelegate {
         }
         let rebuilt = marksOnly ? nil : next.render(pdf)
         guard marksOnly || rebuilt != nil else {
-            warn("Could not copy every page.")
+            warn("A page could not be copied, so nothing was changed.")
             return
         }
         plan.selection = index

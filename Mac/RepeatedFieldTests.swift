@@ -58,3 +58,33 @@ extension Reader {
         print("PASS: a field repeated across pages keeps its newest value, whatever fits each place")
     }
 }
+
+extension Reader {
+    // Fields that may not scroll hold only what fits their width. Digits are wider than some letters.
+    func fullFieldTest() {
+        let widget = "/Type/Annot/Subtype/Widget/F 4/FT/Tx/Ff 8388608/DA(/Helv 12 Tf 0 g)"
+        load(PDFDocument(data: rawPDF(["<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[5 0 R 6 0 R]/DR<</Font<</Helv 4 0 R>>>>/DA(/Helv 12 Tf 0 g)>>>>",
+                                       "<</Type/Pages/Kids[3 0 R]/Count 1>>", "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Annots[5 0 R 6 0 R]>>",
+                                       "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+                                       "<<\(widget)/T(Phone)/Rect[100 600 140 624]>>", "<<\(widget)/T(Wide)/Rect[100 500 400 524]>>"]))!, URL(fileURLWithPath: "Full.pdf"))
+        settle()
+        press(CGPoint(x: 120, y: 612))
+        typed("9012341111i")
+        settle(0.05)
+        guard let text = window.firstResponder as? NSTextView else { check(false, "the narrow field did not open"); return }
+        let kept = text.string
+        check(!kept.isEmpty && kept.count < 10 && "9012341111i".hasPrefix(kept), "a full field holds \(kept)")
+        check(view.full != nil, "nothing says that the field is full")
+        capture("full-field")
+        window.sendEvent(key("\u{7f}", code: 51, modifiers: []))
+        window.sendEvent(key("i", code: 34, modifiers: []))
+        settle(0.03)
+        check(text.string == String(kept.dropLast()) + "i", "after Delete the field holds \(text.string)")
+        press(CGPoint(x: 200, y: 512))
+        typed("9012341111i")
+        settle(0.05)
+        captureForms()
+        check(view.document!.page(at: 0)!.formValues.map(\.text).last == "9012341111i", "a wide field lost letters")
+        print("PASS: a full field says so and never skips letters")
+    }
+}
