@@ -55,8 +55,15 @@ extension Reader {
                          charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
     }
 
-    func uiTest() {
+    // Groups share nothing, so `make test` runs each in its own process.
+    func uiTest(_ group: String?) {
         window.makeKeyAndOrderFront(nil)
+        if group == nil || group == "layout" { layoutTest() }
+        if group == nil || group == "canvas" { zoomTest(); contentTest(); editingTest() }
+        if group == nil || group == "pages" { organizeTest(); selectionTest(); shortPageTest(); focusTest(); printTest(); formTest() }
+    }
+
+    func layoutTest() {
         precondition(buttons.values.allSatisfy { $0.accessibilityLabel()?.isEmpty == false })
         precondition(!available(#selector(rotate)) && !available(#selector(find)))
         for loaded in [false, true] {
@@ -203,14 +210,6 @@ extension Reader {
             try! bytes.write(to: URL(fileURLWithPath: ".build/Weaver-Markup-Check.pdf"))
         }
         print("PASS: highlight, note, ink, history, reorder and extracted markup round trip")
-        zoomTest()
-        editingTest()
-        organizeTest()
-        selectionTest()
-        shortPageTest()
-        focusTest()
-        printTest()
-        formTest()
         print("PASS: window layout, appearance modes, rotate, undo and redo")
     }
 }
@@ -498,10 +497,34 @@ extension Reader {
         press(CGPoint(x: 90, y: 580))
         view.field!.selectAll(nil)
         view.field!.insertText("Rewritten heading", replacementRange: view.field!.selectedRange())
+        pickColor(swatches[1])
+        largerSize()
+        view.finishEditing()
+        let heading = view.document!.page(at: 0)!
+        check(plan.marks[0]!.count == 2 && heading.string!.contains("Rewritten heading") && !heading.string!.contains("Original"),
+              "restyled heading reads \(heading.string!)")
+        let style = heading.document!.findString("Rewritten", withOptions: [])[0].attributedString!.attributes(at: 0, effectiveRange: nil)
+        check(abs((style[.font] as! NSFont).pointSize - 30) < 0.1, "restyled heading is \(style)")
+        settle()
+        press(CGPoint(x: 90, y: 580))
+        view.field!.insertText("Too wide " + String(repeating: "to fit ", count: 12), replacementRange: view.field!.selectedRange())
         view.finishEditing()
         text = plan.marks[0]!.last!
-        check(text.text == "Rewritten heading" && text.size == 26 && text.fill != nil, "retyped line saved \(text)")
+        check(plan.marks[0]!.count == 3 && text.fill != nil && coverReasons[text.id] != nil, "text that cannot fit saved \(text)")
+        for width in [500, 1040] {
+            window.setContentSize(NSSize(width: width, height: 700))
+            root.layoutSubtreeIfNeeded()
+            check(!styleLabel.isHidden && styleLabel.stringValue.contains("Cover") && root.bounds.contains(styleBar.frame),
+                  "a cover is described as \(styleLabel.stringValue) at \(width), in \(styleBar.frame)")
+            capture("cover-\(width)")
+        }
+        fit()
+        settle()
         view.picked = Pick(row: 0, target: .mark(text.id))
+        text.text = "Short cover"
+        text.rect.size.width = 300
+        text.rect.size.height = 40
+        replace(view.picked!, with: text)
         let family = NSMenuItem(title: "Georgia", action: nil, keyEquivalent: "")
         let bold = NSMenuItem(title: "Bold", action: nil, keyEquivalent: "")
         bold.tag = Int(NSFontTraitMask.boldFontMask.rawValue)
@@ -511,7 +534,7 @@ extension Reader {
         let wide = plan.marks[0]!.last!
         check(wide.rect.height < wide.textSize(width: 100_000).height * 1.5, "a one-line heading wrapped: \(wide.rect)")
         editTool()
-        press(CGPoint(x: 90, y: 580))
+        press(CGPoint(x: wide.rect.midX, y: wide.rect.midY))
         check(view.editingMark?.id == wide.id, "Edit Text stacked a second box on a retyped line")
         view.finishEditing()
         use(.box)

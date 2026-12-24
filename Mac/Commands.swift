@@ -136,6 +136,8 @@ extension Reader: NSMenuItemValidation {
         if action == #selector(choose) || action == #selector(importImages) { return true }
         guard let source else { return false }
         switch action {
+        case #selector(editTool) where !source.allowsDocumentChanges || !plan.additions.allSatisfy(\.allowsDocumentChanges):
+            return false
         case #selector(note), #selector(sign), #selector(highlight), #selector(underline), #selector(strikeout),
              #selector(textTool), #selector(editTool), #selector(penTool), #selector(boxTool):
             return source.allowsDocumentAssembly && source.allowsCommenting &&

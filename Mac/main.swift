@@ -1,7 +1,7 @@
 import PDFKit
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "--cli" || arguments.first == "--mcp" { runAutomation(arguments) }
-if arguments == ["--self-test"] { try selfTest(); try utilityTests(); exit(0) }
+if arguments == ["--self-test"] { try selfTest(); try contentTests(); try utilityTests(); exit(0) }
 
 final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 740),
@@ -44,6 +44,8 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var sizes = [Markup.Kind: CGFloat]()
     var textFont = "Helvetica"
     var signature = [[CGPoint]]()
+    // Why a text edit became a cover instead of changing the page.
+    var coverReasons = [UUID: String]()
     var showRail = true
     var finding = false
     var matches = [PDFSelection]()
@@ -72,7 +74,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(searchEnded),
                                                name: .PDFDocumentDidEndFind, object: nil)
         refresh()
-        if arguments == ["--ui-test"] { ready = true; uiTest(); exit(0) }
+        if arguments.first == "--ui-test" { ready = true; uiTest(arguments.dropFirst().first); exit(0) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         ready = true
@@ -240,6 +242,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func commit(_ next: Plan, undoing: Bool? = nil) {
         guard let pdf = source else { return }
         let marksOnly = next.pages == plan.pages && next.edits == plan.edits && next.additions == plan.additions
+            && next.contents == plan.contents
         var next = next
         if !marksOnly { captureForms() }
         // Page history must not undo native form typing on surviving source pages.
@@ -264,6 +267,9 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if undoing == nil { plan.revision = UUID() }
         if let rebuilt {
             replaceDocument(rebuilt, after: last)
+            if undoing != nil, last.pages == plan.pages,
+               let row = plan.pages.indices.first(where: { last.contents[plan.pages[$0] / 4] != plan.contents[plan.pages[$0] / 4] }),
+               index != row { navigate(row) }
         } else {
             let changed = plan.pages.indices.filter { last.marks[plan.pages[$0] / 4] != plan.marks[plan.pages[$0] / 4] }
             changed.forEach(sync)
@@ -336,5 +342,5 @@ if arguments == ["--build-icon"] { try buildIcon(); exit(0) }
 let reader = Reader()
 app.setActivationPolicy(.regular)
 app.delegate = reader
-if arguments == ["--ui-test"] { reader.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification)) }
+if arguments.first == "--ui-test" { reader.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification)) }
 app.run()

@@ -185,6 +185,18 @@ extension Reader {
         return view.convert(CGRect(x: frame.minX, y: frame.maxY - height * s, width: width * s, height: height * s), to: page)
     }
 
+    // Rewrite the page's own text. Returns why not, if it cannot be done.
+    func replaceText(_ old: String, in line: CGRect, with new: String, style: TextStyle?, row: Int) -> Error? {
+        guard let source, plan.pages.indices.contains(row), let page = plan.sourcePage(row, in: source) else { return nil }
+        do {
+            var next = plan
+            next.contents[plan.pages[row] / 4] = try page.replacing(old, in: line, with: new, style: style)
+            next.selection = row
+            commit(next)
+            return nil
+        } catch { return error }
+    }
+
     // MARK: Marks
 
     func mark(_ pick: Pick) -> Markup? {

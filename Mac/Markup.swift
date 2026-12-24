@@ -20,7 +20,7 @@ struct Markup: Equatable {
     var resizable: Bool { [.text, .pen, .box, .signature].contains(kind) }
     var title: String {
         switch kind {
-        case .text: return fill == nil ? "Text box" : "Edited text"
+        case .text: return fill == nil ? "Text box" : "Cover, text beneath stays"
         case .pen: return "Drawing"
         case .box: return "Rectangle"
         default: return kind.rawValue.capitalized

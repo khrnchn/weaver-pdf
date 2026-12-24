@@ -41,7 +41,7 @@ Drop one file on the welcome screen or press ⌘O. Use File → Create PDF from 
 | Undo or redo | ⌘Z or ⇧⌘Z |
 | Append PDFs | ⇧⌘O |
 | Extract selected pages | ⇧⌘E |
-| Edit existing text | ⌥⌘T |
+| Replace page text | ⌥⌘T |
 | Add a text box | ⇧⌘T |
 | Highlight or underline | ⇧⌘H or ⇧⌘U |
 | Add a note | ⇧⌘N |
@@ -58,7 +58,11 @@ Tools live in three tabs. Home has the common ones, Comment has markup and Pages
 
 With Select, click a note, text box, drawing, rectangle, signature or highlight to pick it. Drag to move it, drag a corner to resize it, double-click to edit its text and press Delete to remove it. Highlights stay on their text. A bar near the bottom of the page sets color, size and font. Double-click a reopened text box or note to edit it. Weaver replaces a changed annotation with an editable copy, so complex formatting can change. Undo restores the original.
 
-Edit Text covers a line with a matching background and lets you retype it. **The original text stays in the file and can still be searched or copied, so do not use it to hide private information.** Some embedded fonts are not recognized. Use the font menu to pick a closer match.
+**Edit Text** replaces the page's own text. Click a line, type and press Return. The new text can be searched and copied, the old text is gone from that line, and words after your change close up or move along. Letters missing from the embedded font are drawn in the closest installed one. Use the bar near the bottom to change size, color or font.
+
+Edits stay on one line and do not reflow a paragraph. Some lines cannot be replaced: text inside images or scans, text in reusable graphics, right-to-left text, fonts without a Unicode map, and new text that would leave the page or run into its neighbor. Weaver then **covers** the line with a text box and says so. A cover leaves the original text in the file.
+
+Neither one is redaction. Weaver does not search for other copies of the text, such as in metadata, attachments or images, so do not rely on it to remove private information.
 
 Choose **Signature**, draw in the box and optionally check **Save to this Mac’s Keychain** before clicking **Place Signature**. Move the pointer to preview your ink, click to place it or press Escape to cancel. Saving is separate from placement. Next time, the saved drawing appears automatically. Use **Clear** to draw again, check **Replace saved signature** to update it, or choose **Forget Saved Signature** to remove it. This keeps one reusable drawing. Ink signatures have no cryptographic signing function.
 
@@ -92,7 +96,7 @@ Work on copies of simple documents. Rebuilding pages can lose document metadata,
 
 ## How it works
 
-[Blood](https://github.com/anomalyco/blood) manages page identities, order, rotation and extraction in a static library. The Swift app uses AppKit for controls, PDFKit for rendering and annotations, and Quartz for image optimization. The app, CLI and stdio server share the page plan and export checks.
+[Blood](https://github.com/anomalyco/blood) manages page identities, order, rotation and extraction in a static library. The Swift app uses AppKit for controls, PDFKit for rendering and annotations, and Quartz for image optimization. `Mac/Content.swift` edits page text without third-party code. PDFKit first rewrites the page into a regular form, Weaver changes only the affected text operators, and the result is kept only if the page gained and lost exactly the letters you asked for. The app, CLI and stdio server share the page plan and export checks.
 
 ## Contributing and license
 

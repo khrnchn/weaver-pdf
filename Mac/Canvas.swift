@@ -65,8 +65,14 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         var row: Int
         var original: Markup?
         var covered: String?
+        var line: CGRect?              // Bounds of the page text being replaced.
+        var plain: Markup?             // How that text looked before any restyling.
         var minimumWidth: CGFloat?
         var imported: Pick?
+        var restyled: Bool {
+            guard let plain else { return false }
+            return mark.font != plain.font || mark.size != plain.size || mark.color != plain.color
+        }
     }
 
     weak var reader: Reader?
@@ -86,6 +92,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         }
     }
     var editingMark: Markup? { session?.mark }
+    var replacing: Bool { session?.line != nil }
 
     func installOverlay() {
         overlay.canvas = self
@@ -434,7 +441,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         mark.color = (style[.foregroundColor] as? NSColor)?.usingColorSpace(.sRGB) ?? .black
         mark.fill = paperColor(beside: bounds, on: page)
         let width = mark.turn % 180 == 0 ? mark.rect.width : mark.rect.height
-        begin(Session(mark: mark, row: document!.index(for: page), covered: text, minimumWidth: width))
+        begin(Session(mark: mark, row: document!.index(for: page), covered: text, line: bounds, plain: mark, minimumWidth: width))
     }
 
     private func paperColor(beside rect: CGRect, on page: PDFPage) -> NSColor {
@@ -565,6 +572,13 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         if notification.object as? NSPopover === popover { finishEditing() }
     }
 
+    // Page text is a single line, so Return finishes it. Text boxes still take new lines.
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard session?.line != nil, selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+        finishEditing()
+        return true
+    }
+
     func textDidChange(_ notification: Notification) {
         guard let field, session != nil else { return }
         session!.mark.text = field.string
@@ -643,8 +657,18 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
             if blank { picked = pick; reader.deletePicked() }
             else if original == value.mark { reader.sync(value.row) }
             else { reader.replace(pick, with: value.mark) }
-        } else if (blank && value.covered == nil) || value.covered == text.string {
+        } else if (blank && value.covered == nil) || (value.covered == text.string && !value.restyled) {
             reader.sync(value.row)
+        } else if let line = value.line, let old = value.covered, let plain = value.plain {
+            let style = value.restyled ? TextStyle(font: value.mark.font == plain.font ? nil : value.mark.font,
+                                                   scale: value.mark.size / plain.size,
+                                                   color: value.mark.color == plain.color ? nil : value.mark.color) : nil
+            if let problem = reader.replaceText(old, in: line, with: blank ? "" : text.string, style: style, row: value.row) {
+                // Keep the typing as a cover, and say so, rather than lose it.
+                reader.insert(value.mark, row: value.row)
+                reader.coverReasons[value.mark.id] = problem.localizedDescription
+                reader.refresh()
+            }
         } else {
             reader.insert(value.mark, row: value.row)
         }

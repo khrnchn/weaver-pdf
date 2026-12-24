@@ -491,10 +491,13 @@ extension Reader {
         styleBar.isHidden = tool == .select && !working
         guard !styleBar.isHidden else { return }
         // This runs during layout. Setting label text schedules another layout, so only set changes.
-        let caption = working ? (mark?.title ?? "Annotation") : tool.hint
+        let covers = working && mark?.kind == .text && mark?.fill != nil && !view.replacing
+        var caption = working ? (mark?.title ?? "Annotation") : tool.hint
+        if view.replacing { caption = "Replace page text" }
+        else if covers, page.width >= 740, let reason = mark.flatMap({ coverReasons[$0.id] }) { caption = "Covered only. " + reason }
         if styleLabel.stringValue != caption { styleLabel.stringValue = caption }
-        styleLabel.isHidden = working && page.width < 440
-        let styling = mark != nil && (working || tool != .edit) && (working || page.width >= 520)
+        styleLabel.isHidden = working && page.width < 440 && !covers
+        let styling = mark != nil && (!covers || page.width >= 520) && (working || tool != .edit) && (working || page.width >= 520)
         for (i, swatch) in swatches.enumerated() {
             swatch.isHidden = !styling
             swatch.chosen = mark?.color == Self.palette[i]

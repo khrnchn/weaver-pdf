@@ -9,6 +9,8 @@ struct Plan {
     // Changes to annotations already in a source page, by position. A null rect deletes one.
     var edits = [UInt64: [Int: CGRect]]()
     var forms = [UInt64: [FormValue]]()
+    // One-page documents standing in for source pages whose own text was edited.
+    var contents = [UInt64: PDFDocument]()
     var revision = UUID()
     var additions = [PDFDocument]()
     private var sourceCount: Int
@@ -81,6 +83,7 @@ struct Plan {
     }
 
     func sourcePage(_ row: Int, in source: PDFDocument) -> PDFPage? {
+        if let edited = contents[pages[row] / 4] { return edited.page(at: 0) }
         var offset = Int(pages[row] / 4)
         for document in [source] + additions {
             if offset < document.pageCount { return document.page(at: offset) }
