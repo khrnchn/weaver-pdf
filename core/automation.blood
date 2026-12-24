@@ -463,21 +463,17 @@ pub fn mcp_done(line: [u8], text: [u8], failed: bool, mut out: [u8]) -> i64 {
 }
 
 // A name for the CLI is any path. The MCP server takes only a plain visible name in its directory.
-// Write the reason a name is refused, or nothing. Slashes and dots match as whole characters, so one
-// joined to a combining mark does not count.
+// Write the reason a name is refused, or nothing. Compare bytes as the file system does, since a combining
+// mark can join a slash or dot into one character.
 @export("weaver_name")
 pub fn file_name(name: [u8], plain: bool, mut out: [u8]) -> i64 {
-    let empty = name.len() == 0
     let nul = false
-    let path = false
-    let at: u64 = 0
-    while at < name.len() {
-        let next = std.text.next_grapheme_bytes(name, at)
-        if name[at] == 0 { nul = true }
-        if next == at + 1 && (name[at] == '/' || (at == 0 && name[at] == '.')) { path = true }
-        at = next
+    let path = name.len() > 0 && name[0] == '.'
+    for byte in name {
+        if byte == 0 { nul = true }
+        if byte == '/' { path = true }
     }
-    if empty || nul { return give(std.bytes.of_str("Invalid file name."), mut out) }
+    if name.len() == 0 || nul { return give(std.bytes.of_str("Invalid file name."), mut out) }
     if plain && path { return give(std.bytes.of_str("Use a file name in the selected directory."), mut out) }
     0
 }

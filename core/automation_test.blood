@@ -79,11 +79,13 @@ test "names, files and pages" {
         out.push(0)
     }
     assert file_name(std.bytes.of_str("a.pdf"), true, mut out) == 0
-    for name in ["../a.pdf", ".a.pdf", "a/b.pdf"] {
+    for name in ["../a.pdf", ".a.pdf", "a/b.pdf", "sub/\u{301}x.pdf", ".\u{301}x.pdf"] {
         assert file_name(std.bytes.of_str(name), true, mut out) == 42
         assert file_name(std.bytes.of_str(name), false, mut out) == 0
     }
     assert file_name(std.bytes.of_str("a\u{0}.pdf"), false, mut out) == 18
+    assert file_name(std.bytes.of_str("a\u{0}\u{301}.pdf"), false, mut out) == 18
+    assert file_name(std.bytes.of_str("e\u{301}t.a.pdf"), true, mut out) == 0
     let one: Vec<u8> = [1]
     let pdf = std.bytes.of_str("PDF\u{0}")
     let rotate = std.bytes.of_str("rotate")
