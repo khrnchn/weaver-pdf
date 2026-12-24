@@ -155,7 +155,15 @@ pub fn write(level: [Edge], upright: [Edge], x: f64, y: f64, move page: Cell, ri
     }
     let width = std.f64.max(60.0, frame.width)
     if found == 1 {
-        if first.height >= 40.0 || first.width <= frame.height { return -1 }
+        if first.height >= 40.0 { return -1 }
+        // Text taller than its cell would cross the lines around it.
+        let fits = std.f64.max(6.0, std.f64.round(first.height * 0.75))
+        if fits < size && first.width > first.height {
+            width = std.f64.max(60.0, frame.width * fits / size)
+            frame.height *= fits / size
+            size = fits
+        }
+        if first.width <= frame.height { return -1 }
         frame = clamp(Cell { x: std.f64.max(x, first.x + 2.0), y: first.y + first.height / 2.0 - frame.height / 2.0,
             width, height: frame.height }, page)
     } else {
@@ -185,7 +193,8 @@ pub fn stamp(level: [Edge], upright: [Edge], x: f64, y: f64, move page: Cell, tu
         for _ in 0..=upright.len() { cells.push(page) }
         let found = spot(level, upright, x, y, mut cells)
         let cell = cells[0]
-        if found > 0 && cell.width < 45.0 && cell.height < 45.0 {
+        // Double borders leave slivers between them, where a tick would be too small to see.
+        if found > 0 && cell.width < 45.0 && cell.height < 45.0 && cell.width > 5.0 && cell.height > 5.0 {
             middle_x = cell.x + cell.width / 2.0
             middle_y = cell.y + cell.height / 2.0
             width = std.f64.min(cell.width, cell.height) * 0.7
@@ -224,6 +233,25 @@ test "text sits on lines, in cells and across character boxes" {
     // A cell shorter than its text is no place for it.
     frame = Cell { x: 0.0, y: 0.0, width: 30.0, height: 90.0 }
     assert write(level, upright, 210.0, 110.0, page, -3.0, mut frame, mut size) == -1
+}
+
+test "text shrinks to fit a low cell" {
+    let level: Vec<Edge> = [Edge { at: 100.0, from: 0.0, to: 200.0 }, Edge { at: 112.0, from: 0.0, to: 200.0 }]
+    let upright: Vec<Edge> = [Edge { at: 0.0, from: 100.0, to: 112.0 }, Edge { at: 200.0, from: 100.0, to: 112.0 }]
+    let page = Cell { x: 0.0, y: 0.0, width: 300.0, height: 500.0 }
+    let frame = Cell { x: 0.0, y: 0.0, width: 100.0, height: 18.0 }
+    let size = 15.0
+    assert write(level, upright, 20.0, 105.0, page, -3.0, mut frame, mut size) == 0
+    assert size == 9.0 && frame.width == 60.0 && frame.height > 10.7 && frame.height < 10.9
+    assert (frame.y + frame.height / 2.0 - 106.0).abs() < 0.01
+}
+
+test "a tick on a double border keeps its size" {
+    let level: Vec<Edge> = [Edge { at: 100.0, from: 0.0, to: 20.0 }, Edge { at: 100.5, from: 0.0, to: 20.0 }]
+    let upright: Vec<Edge> = [Edge { at: 0.0, from: 100.0, to: 120.0 }, Edge { at: 20.0, from: 100.0, to: 120.0 }]
+    let page = Cell { x: 0.0, y: 0.0, width: 300.0, height: 500.0 }
+    let tick = stamp(level, upright, 10.0, 100.2, page, 0, 0.0)
+    assert tick.width == 12.0 && tick.x == 4.0
 }
 
 test "ticks center in small boxes and signatures fit the page as it is shown" {
