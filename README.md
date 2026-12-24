@@ -53,7 +53,7 @@ With Select, click a note, text box, drawing, rectangle, signature or highlight 
 
 Edit Text covers a line with a matching background and lets you retype it. **The original text stays in the file and can still be searched or copied, so do not use it to hide private information.** Some embedded fonts are not recognized. Use the font menu to pick a closer match.
 
-Ink signatures have no cryptographic signing function.
+Choose **Signature**, draw in the box and optionally check **Save to this Mac’s Keychain** before clicking **Place Signature**. Move the pointer to preview your ink, click to place it or press Escape to cancel. Saving is separate from placement. Next time, the saved drawing appears automatically. Use **Clear** to draw again, check **Replace saved signature** to update it, or choose **Forget Saved Signature** to remove it. This keeps one reusable drawing. Ink signatures have no cryptographic signing function.
 
 Use File → Export Compressed Copy for lossy screen optimization. The save panel reports sizes. Weaver declines a compressed copy that would be larger or unchanged. Extraction, splitting and compression leave the working document's unsaved state intact.
 

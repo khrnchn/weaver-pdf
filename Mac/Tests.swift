@@ -163,7 +163,11 @@ extension Reader {
         view.finishEditing()
         let stroke = [CGPoint(x: 0.1, y: 0.3), CGPoint(x: 0.25, y: 0.8), CGPoint(x: 0.5, y: 0.1),
                       CGPoint(x: 0.7, y: 0.6), CGPoint(x: 0.9, y: 0.4)]
-        signature = [stroke]
+        let stored = try! JSONEncoder().encode([stroke])
+        let restored = try! SignatureStore.decode(stored)
+        check(restored == [stroke] && (try? SignatureStore.decode(Data("[]".utf8))) == nil,
+              "signature storage must round trip and reject empty ink")
+        signature = restored
         use(.sign)
         let spot = CGPoint(x: 180, y: 420)
         let location = view.convert(view.convert(spot, from: view.document!.page(at: 0)!), to: nil)
