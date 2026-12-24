@@ -29,7 +29,7 @@ extension Reader {
             warn("Could not copy the selected pages.")
             return
         }
-        _ = save(doc, suffix: rows.count == 1 ? "Page \(rows.first! + 1)" : "\(rows.count) pages")
+        _ = save(doc, suffix: rows.count == 1 ? "Page \(rows.first! + 1)" : "\(rows.count) pages", of: subset)
     }
 
     @objc func splitCopy() {
@@ -65,21 +65,23 @@ extension Reader {
 
     // Print the bytes an export would contain, so paper matches the exported file.
     func printJob() -> NSPrintOperation? {
-        guard let bytes = view.document?.dataRepresentation(), let pdf = PDFDocument(data: bytes),
+        guard let bytes = view.document?.exportData(originals: source.map(plan.originals) ?? []), let pdf = PDFDocument(data: bytes),
               let job = pdf.printOperation(for: .shared, scalingMode: .pageScaleDownToFit, autoRotate: true) else { return nil }
         job.jobTitle = name
         return job
     }
 
-    func save(_ doc: PDFDocument, suffix: String, compress: Bool = false) -> Bool {
+    func save(_ doc: PDFDocument, suffix: String, compress: Bool = false, of pages: Plan) -> Bool {
         do {
-            let output = try PDFOutput(doc, compress: compress)
+            let output = try PDFOutput(doc, compress: compress, originals: source.map(pages.originals) ?? [])
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.nameFieldStringValue = (name as NSString).deletingPathExtension + " - " + suffix + ".pdf"
             panel.message = output.summary + (compress
                 ? "\nOptimized for screens. Images may lose detail."
                 : "\nChoose a new filename.")
+            let missing = doc.missingFields
+            if !missing.isEmpty { panel.message += "\nRequired and still empty: " + missing.joined(separator: ", ") + "." }
             guard panel.runModal() == .OK, let url = panel.url else { return false }
             try output.write(to: url)
             return true

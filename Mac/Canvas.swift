@@ -94,6 +94,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     var editingMark: Markup? { session?.mark }
     var replacing: Bool { session?.line != nil }
 
+    private var fieldFocus: PDFAnnotation? { didSet { overlay.needsDisplay = true } }
+
     func installOverlay() {
         overlay.canvas = self
         overlay.frame = bounds
@@ -215,6 +217,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     override func mouseDown(with event: NSEvent) {
         guard let reader else { super.mouseDown(with: event); return }
         finishEditing()
+        fieldFocus = nil
         window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
         pointer = point
@@ -272,6 +275,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         } else if reader.tool == .select, let pick = hit(start, textMarks: true) {
             picked = pick
         }
+        if let page = page(for: start, nearest: false), let row = document?.index(for: page),
+           page.formWidgets.contains(where: { $0.bounds.contains(convert(start, to: page)) }) { reader.captureForms(row: row) }
         reader.refresh()
     }
 
@@ -413,6 +418,106 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         case 119: reader.lastPage()
         default: super.keyDown(with: event)
         }
+    }
+
+    // MARK: Form fields
+
+    // The text field being typed in, or the button or list that Tab reached.
+    var focusedField: PDFAnnotation? {
+        guard let input = window?.firstResponder as? NSView, input !== self, let pages = documentView,
+              input.isDescendant(of: pages) else { return window?.firstResponder === self ? fieldFocus : nil }
+        let point = convert(NSPoint(x: input.bounds.midX, y: input.bounds.midY), from: input)
+        guard let page = page(for: point, nearest: true) else { return nil }
+        return page.formWidgets.first { $0.bounds.contains(convert(point, to: page)) }
+    }
+
+    func leaveField() { fieldFocus = nil }
+
+    func formKey(_ event: NSEvent) -> Bool {
+        guard let reader, reader.tool == .select, field == nil, document != nil,
+              event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
+        let current = focusedField
+        guard current != nil || window?.firstResponder === self else { return false }
+        if event.keyCode == 48 { return moveField(from: current, by: event.modifierFlags.contains(.shift) ? -1 : 1) }
+        guard let current, current === fieldFocus else { return false }
+        switch event.keyCode {
+        case 53: fieldFocus = nil
+        case 36, 49, 125:
+            if current.widgetFieldType == .choice {
+                choiceMenu()?.popUp(positioning: nil, at: convert(current.bounds, from: current.page!).origin, in: self)
+            } else if event.keyCode != 125 { press(current) } else { return false }
+        default: return false
+        }
+        return true
+    }
+
+    private func moveField(from current: PDFAnnotation?, by step: Int) -> Bool {
+        guard let document, let reader else { return false }
+        var row = current?.page.map(document.index(for:)) ?? reader.index
+        var stops = document.page(at: row)?.fieldStops ?? []
+        var next = current.flatMap { field in stops.firstIndex { $0 === field } }.map { $0 + step } ?? (step > 0 ? 0 : stops.count - 1)
+        while !stops.indices.contains(next) {
+            row += step
+            guard let page = document.page(at: max(0, row)), row >= 0 else {
+                guard current != nil else { return false }
+                fieldFocus = nil
+                window?.makeFirstResponder(self)
+                if step > 0 { window?.selectKeyView(following: self) } else { window?.selectKeyView(preceding: self) }
+                return true
+            }
+            stops = page.fieldStops
+            next = step > 0 ? 0 : stops.count - 1
+        }
+        let field = stops[next], page = document.page(at: row)!
+        window?.makeFirstResponder(self)
+        // PDFKit can keep showing letters it dropped for being over the field's limit.
+        if let old = current?.page { annotationsChanged(on: old) }
+        picked = nil
+        if !bounds.insetBy(dx: 0, dy: 20).contains(convert(field.bounds, from: page)) {
+            go(to: field.bounds.insetBy(dx: 0, dy: -60), on: page)
+        }
+        if field.widgetFieldType == .text { fieldFocus = nil; press(field) } else {
+            fieldFocus = field
+            NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [
+                .announcement: "\(field.fieldName ?? "Field"), \(field.isFilledField ? "filled" : "empty")",
+                .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
+        return true
+    }
+
+    // Let PDFKit act on a field as if it were clicked, so groups and repeated names stay in step.
+    private func press(_ field: PDFAnnotation) {
+        guard let page = field.page, let window else { return }
+        let place = convert(convert(CGPoint(x: field.bounds.midX, y: field.bounds.midY), from: page), to: nil)
+        func event(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        // PDFView may collect the mouse-up itself while handling the mouse-down.
+        NSApp.postEvent(event(.leftMouseUp), atStart: true)
+        super.mouseDown(with: event(.leftMouseDown))
+        if let up = NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .default, dequeue: true) { super.mouseUp(with: up) }
+        reader?.captureForms(row: document!.index(for: page))
+        overlay.needsDisplay = true
+    }
+
+    func choiceMenu() -> NSMenu? {
+        guard let field = focusedField, field.widgetFieldType == .choice else { return nil }
+        let menu = NSMenu()
+        for choice in field.choices ?? [] {
+            let item = menu.addItem(withTitle: choice, action: #selector(choose), keyEquivalent: "")
+            item.target = self
+            item.state = field.widgetStringValue == choice ? .on : .off
+        }
+        return menu
+    }
+
+    @objc private func choose(_ item: NSMenuItem) {
+        guard let field = focusedField, let page = field.page else { return }
+        field.widgetStringValue = item.title
+        annotationsChanged(on: page)
+        reader?.captureForms(row: document!.index(for: page))
+        overlay.needsDisplay = true
     }
 
     // MARK: Adding and editing
@@ -696,7 +801,20 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
                 path.stroke()
             }
         }
+        for page in reader?.tool == .select ? visiblePages : [] {
+            let widgets = page.formWidgets
+            for item in widgets where item.isRequiredField && !item.isFilledField
+                && !widgets.contains(where: { $0.fieldName == item.fieldName && $0.isFilledField }) {
+                NSColor.systemRed.setStroke()
+                NSBezierPath(rect: convert(item.bounds, from: page)).stroke()
+            }
+        }
         NSColor.ink.setStroke()
+        if let fieldFocus, let page = fieldFocus.page, window?.firstResponder === self {
+            let ring = NSBezierPath(rect: convert(fieldFocus.bounds, from: page).insetBy(dx: -3, dy: -3))
+            ring.lineWidth = 2
+            ring.stroke()
+        }
         if let field, popover == nil {
             NSBezierPath(rect: field.frame.insetBy(dx: -1.5, dy: -1.5)).stroke()
         }

@@ -3,8 +3,17 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "--cli" || arguments.first == "--mcp" { runAutomation(arguments) }
 if arguments == ["--self-test"] { try selfTest(); try contentTests(); try utilityTests(); exit(0) }
 
+// PDFKit moves Tab between text fields only, so give the form a first look at each key.
+final class EditorWindow: NSWindow {
+    weak var canvas: DocumentView?
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, canvas?.formKey(event) == true { return }
+        super.sendEvent(event)
+    }
+}
+
 final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 740),
+    let window = EditorWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 740),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     let root = Workspace()
     let view = DocumentView()
@@ -64,6 +73,9 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
         window.delegate = self
+        window.canvas = view
+        NotificationCenter.default.addObserver(self, selector: #selector(fieldTyped),
+                                               name: NSText.didChangeNotification, object: nil)
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 500, height: 380)
         window.center()
@@ -173,6 +185,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         view.finishEditing()
         view.picked = nil
+        view.leaveField()
         tool = .select
         closeFind()
         source = pdf
@@ -298,6 +311,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let anchor = view.page(for: middle, nearest: true).map { (view.document!.index(for: $0), view.convert(middle, to: $0)) }
         let scale = view.scaleFactor
         view.picked = nil
+        view.leaveField()
         rail.display(nil)
         resetSearch()
         display(document)
@@ -329,7 +343,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.finishEditing()
         captureForms()
         guard let doc = view.document else { return }
-        if save(doc, suffix: "Weaver") {
+        if save(doc, suffix: "Weaver", of: plan) {
             cleanRevision = plan.revision
             window.isDocumentEdited = false
         }

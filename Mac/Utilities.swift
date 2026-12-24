@@ -39,17 +39,17 @@ struct PDFOutput {
     let pages: Int
     let originalSize: Int?
 
-    init(_ doc: PDFDocument, compress: Bool = false) throws {
-        guard doc.pageCount > 0, let original = doc.dataRepresentation() else { throw FileProblem.verification }
+    init(_ doc: PDFDocument, compress: Bool = false, originals: [PDFPage] = []) throws {
+        guard doc.pageCount > 0, let original = doc.exportData(originals: originals) else { throw FileProblem.verification }
         if compress {
             let options: [PDFDocumentWriteOption: Any] = [.saveImagesAsJPEGOption: true,
                                                            .optimizeImagesForScreenOption: true]
             let baseline = (try? doc.documentURL?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? original.count
-            var candidate = doc.dataRepresentation(options: options)
+            var candidate = doc.exportData(options, originals: originals)
             if (candidate?.count ?? baseline) >= baseline {
                 let url = URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter")
                 if let filter = QuartzFilter(url: url) {
-                    candidate = doc.dataRepresentation(options: [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter])
+                    candidate = doc.exportData([PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter], originals: originals)
                 }
             }
             guard let optimized = candidate, optimized.count < baseline else { throw FileProblem.noSavings(baseline) }
@@ -102,7 +102,7 @@ func writeParts(_ parts: [Plan], of source: PDFDocument, to url: URL) throws -> 
     }
     let outputs = try parts.map { part in
         guard let doc = part.render(source) else { throw FileProblem.verification }
-        return try PDFOutput(doc)
+        return try PDFOutput(doc, originals: part.originals(in: source))
     }
     var written = [URL]()
     do {
@@ -137,6 +137,6 @@ extension Reader {
         view.finishEditing()
         captureForms()
         guard let doc = view.document else { return }
-        _ = save(doc, suffix: "Compressed", compress: true)
+        _ = save(doc, suffix: "Compressed", compress: true, of: plan)
     }
 }

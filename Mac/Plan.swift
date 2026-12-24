@@ -92,6 +92,8 @@ struct Plan {
         return nil
     }
 
+    func originals(in source: PDFDocument) -> [PDFPage] { pages.indices.compactMap { sourcePage($0, in: source) } }
+
     func render(_ source: PDFDocument) -> PDFDocument? {
         let output = PDFDocument()
         for (row, entry) in pages.enumerated() {

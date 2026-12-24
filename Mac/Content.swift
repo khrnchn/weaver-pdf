@@ -179,12 +179,13 @@ struct PDFLexer {
     }
 }
 
-// A one-page file written by Quartz.
+// A file written by Quartz.
 struct PageFile {
     struct Object { var head: PDFNode; var stream: [UInt8]? }
     var objects = [Int: Object]()
+    let trailer: [String: PDFNode]
     let root: Int
-    let page: Int
+    let page: Int                    // Any page. A file made for text editing has only one.
 
     init(_ data: Data) throws {
         let bytes = [UInt8](data)
@@ -214,13 +215,19 @@ struct PageFile {
             if lexer.next()?.word == "stream" {
                 if bytes[lexer.at] == 13 { lexer.at += 1 }
                 lexer.at += 1
-                guard let length = head.dict?["Length"]?.number, lexer.at + Int(length) <= bytes.count else { throw problem }
-                stream = Array(bytes[lexer.at..<(lexer.at + Int(length))])
+                if let length = head.dict?["Length"]?.number, lexer.at + Int(length) <= bytes.count {
+                    stream = Array(bytes[lexer.at..<(lexer.at + Int(length))])
+                } else {
+                    // PDFKit leaves out the length of fonts it embeds for filled fields.
+                    guard let end = data.range(of: Data("\nendstream".utf8), in: lexer.at..<bytes.count) else { throw problem }
+                    stream = Array(bytes[lexer.at..<end.lowerBound])
+                }
             }
             objects[number] = Object(head: head, stream: stream)
         }
         guard let root = trailer?["Root"]?.ref,
               let page = objects.first(where: { $0.value.head.dict?["Type"]?.name == "Page" })?.key else { throw problem }
+        self.trailer = trailer!
         self.root = root
         self.page = page
     }
@@ -228,6 +235,17 @@ struct PageFile {
     func resolve(_ node: PDFNode?) -> PDFNode? {
         guard let ref = node?.ref else { return node }
         return objects[ref]?.head
+    }
+
+    // Page object numbers in reading order.
+    func pages() -> [Int] {
+        var result = [Int]()
+        func visit(_ number: Int) {
+            guard let node = objects[number]?.head.dict else { return }
+            if let kids = resolve(node["Kids"])?.array { kids.compactMap(\.ref).forEach(visit) } else { result.append(number) }
+        }
+        if let first = objects[root]?.head.dict?["Pages"]?.ref { visit(first) }
+        return result
     }
 
     func decoded(_ node: PDFNode?) throws -> [UInt8] {
@@ -269,7 +287,12 @@ struct PageFile {
         var offsets = [Int: Int]()
         for (number, object) in objects.sorted(by: { $0.key < $1.key }) {
             offsets[number] = result.count
-            result += Data("\(number) 0 obj\n\(object.head.source)\n".utf8)
+            var head = object.head
+            if let stream = object.stream, case var .dict(entries) = head {
+                entries["Length"] = .number(Double(stream.count))
+                head = .dict(entries)
+            }
+            result += Data("\(number) 0 obj\n\(head.source)\n".utf8)
             if let stream = object.stream {
                 result += Data("stream\n".utf8)
                 result += stream
@@ -283,7 +306,8 @@ struct PageFile {
         for number in 1..<size {
             result += Data((offsets[number].map { String(format: "%010d 00000 n \n", $0) } ?? "0000000000 00000 f \n").utf8)
         }
-        result += Data("trailer\n<</Size \(size)/Root \(root) 0 R>>\nstartxref\n\(start)\n%%EOF\n".utf8)
+        let ending = PDFNode.dict(trailer.merging(["Size": .number(Double(size))]) { $1 }).source
+        result += Data("trailer\n\(ending)\nstartxref\n\(start)\n%%EOF\n".utf8)
         return result
     }
 }
@@ -766,7 +790,7 @@ extension PDFPage {
             content.replaceSubrange(op.range, with: Array(output.utf8))
         }
         let stream = file.objects[file.page]!.head.dict!["Contents"]!.ref!
-        file.objects[stream] = PageFile.Object(head: .dict(["Length": .number(Double(content.count))]), stream: content)
+        file.objects[stream] = PageFile.Object(head: .dict([:]), stream: content)
 
         // Accept the result only if the page gained and lost exactly the letters asked for.
         guard let result = PDFDocument(data: file.data()), let after = result.page(at: 0)?.string else {
