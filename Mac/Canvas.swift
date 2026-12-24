@@ -238,7 +238,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
 
     private var pickedFrame: CGRect? {
         guard let picked, let page = document?.page(at: picked.row), let item = annotation(for: picked) else { return nil }
-        return convert(draggedRect ?? item.bounds, from: page)
+        // Ink annotations are larger than their mark, to hold the line's thickness.
+        return convert(draggedRect ?? (item as? MarkAnnotation)?.mark?.rect ?? item.bounds, from: page)
     }
 
     // MARK: Mouse

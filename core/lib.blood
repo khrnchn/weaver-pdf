@@ -130,3 +130,96 @@ test "move selected pages into a gap and reject invalid moves" {
     assert relocate(pages, last, 5, mut output) == -1
     assert output[0] == 12
 }
+
+// Turn normalized ink into points inside an annotation, and grow its frame so the line's thickness fits.
+// `frame` is x, y, width and height. `points` holds x and y pairs. A full width on each side leaves room for corners.
+@export("weaver_ink")
+pub fn ink(mut frame: [f64], mut points: [f64], width: f64) -> i32 {
+    if frame.len() != 4 || points.len() % 2 != 0 || !(width >= 0.0) { return -1 }
+    for i in 0..points.len() {
+        points[i] = points[i] * frame[2 + i % 2] + width
+    }
+    frame[0] = frame[0] - width
+    frame[1] = frame[1] - width
+    frame[2] = frame[2] + width * 2.0
+    frame[3] = frame[3] + width * 2.0
+    0
+}
+
+test "ink keeps its place and a flat line gets room for its width" {
+    let frame: Vec<f64> = [100.0, 300.0, 200.0, 1.0]
+    let points: Vec<f64> = [0.0, 0.0, 0.5, 1.0]
+    assert ink(mut frame, mut points, 12.0) == 0
+    assert frame[0] == 88.0 && frame[1] == 288.0 && frame[2] == 224.0 && frame[3] == 25.0
+    assert points[0] == 12.0 && points[1] == 12.0 && points[2] == 112.0 && points[3] == 13.0
+    let odd: Vec<f64> = [0.5]
+    assert ink(mut frame, mut odd, 1.0) == -1
+    assert ink(mut frame, mut points, -1.0) == -1
+    assert frame[0] == 88.0
+}
+
+// Shrink a photo's page, in points, to fit on Letter or A4 either way up. Cameras store no real print size,
+// so only images at screen density count as photos. `pixels` is the longer side. Return 1 if the size changed.
+@export("weaver_photo")
+pub fn photo(mut size: [f64], pixels: f64, letter: bool) -> i32 {
+    if size.len() != 2 || !(size[0] > 0.0) || !(size[1] > 0.0) { return -1 }
+    let long = if size[0] > size[1] { size[0] } else { size[1] }
+    let short = if size[0] > size[1] { size[1] } else { size[0] }
+    if pixels / long * 72.0 > 96.0 { return 0 }
+    let paper_long = if letter { 792.0 } else { 842.0 }
+    let paper_short = if letter { 612.0 } else { 595.0 }
+    let by_long = paper_long / long
+    let by_short = paper_short / short
+    let scale = if by_long < by_short { by_long } else { by_short }
+    if scale >= 1.0 { return 0 }
+    size[0] = size[0] * scale
+    size[1] = size[1] * scale
+    1
+}
+
+test "photos fit the paper, scans and small pictures keep their size" {
+    let turned: Vec<f64> = [3024.0, 4032.0]
+    assert photo(mut turned, 4032.0, false) == 1
+    assert turned[0] > 594.9 && turned[0] < 595.1 && turned[1] > 793.2 && turned[1] < 793.5
+    let wide: Vec<f64> = [4032.0, 3024.0]
+    assert photo(mut wide, 4032.0, true) == 1
+    assert wide[0] > 791.9 && wide[0] < 792.1 && wide[1] > 593.9 && wide[1] < 594.1
+    let scan: Vec<f64> = [842.0, 1191.0]
+    assert photo(mut scan, 4962.0, false) == 0
+    assert scan[1] == 1191.0
+    let small: Vec<f64> = [300.0, 200.0]
+    assert photo(mut small, 300.0, false) == 0
+    let empty: Vec<f64> = [0.0, 10.0]
+    assert photo(mut empty, 10.0, false) == -1
+}
+
+// Find the search result to stay on after pages change. `rows` holds each result's page, in ascending order.
+// Take the same place on the page, or its last result, or the first result after it, or start over. -1 if none.
+@export("weaver_match")
+pub fn nearest_match(rows: [u64], row: u64, place: u64) -> i64 {
+    if rows.len() == 0 { return -1 }
+    let seen: u64 = 0
+    for i in 0..rows.len() {
+        if rows[i] == row {
+            if seen == place { return i.to_i64() }
+            seen = seen + 1
+        }
+        if rows[i] > row {
+            if seen > 0 { return (i - 1).to_i64() }
+            return i.to_i64()
+        }
+    }
+    if seen > 0 { return (rows.len() - 1).to_i64() }
+    0
+}
+
+test "search stays on its result, then its page, then moves on or wraps" {
+    let rows: Vec<u64> = [0, 2, 2, 5]
+    assert nearest_match(rows, 2, 1) == 2
+    assert nearest_match(rows, 2, 7) == 2
+    assert nearest_match(rows, 5, 3) == 3
+    assert nearest_match(rows, 3, 0) == 3
+    assert nearest_match(rows, 6, 0) == 0
+    let none: Vec<u64> = []
+    assert nearest_match(none, 0, 0) == -1
+}

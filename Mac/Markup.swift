@@ -69,14 +69,23 @@ struct Markup: Equatable {
             let border = PDFBorder()
             border.lineWidth = size
             result.border = border
+            if kind == .box { break }
+            // Readers clip ink to its bounds, so those must hold the line's thickness as well as its points.
+            var frame = [rect.minX, rect.minY, rect.width, rect.height].map(Double.init)
             for stroke in strokes where stroke.count > 1 {
-                let path = NSBezierPath()
-                for (i, p) in stroke.enumerated() {
-                    let point = CGPoint(x: p.x * rect.width, y: p.y * rect.height)
-                    if i == 0 { path.move(to: point) } else { path.line(to: point) }
+                var grown = [rect.minX, rect.minY, rect.width, rect.height].map(Double.init)
+                var points = stroke.flatMap { [Double($0.x), Double($0.y)] }
+                let status = grown.withUnsafeMutableBufferPointer { box in
+                    points.withUnsafeMutableBufferPointer { weaver_ink(box.baseAddress, box.count, $0.baseAddress, $0.count, Double(size)) }
                 }
+                guard status == 0, blood_last_trap_code() == 0 else { continue }
+                frame = grown
+                let path = NSBezierPath()
+                path.move(to: CGPoint(x: points[0], y: points[1]))
+                for i in stride(from: 2, to: points.count, by: 2) { path.line(to: CGPoint(x: points[i], y: points[i + 1])) }
                 result.add(path)
             }
+            result.bounds = CGRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3])
         }
         return result
     }

@@ -21,6 +21,7 @@ extension Reader: NSSearchFieldDelegate, PDFDocumentDelegate {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(runSearch), object: nil)
         pendingQuery = nil
         searching = false
+        resumeMatch = nil
         view.document?.cancelFindString()
         matches.removeAll()
         match = 0
@@ -77,7 +78,7 @@ extension Reader: NSSearchFieldDelegate, PDFDocumentDelegate {
     func didMatchString(_ instance: PDFSelection) {
         guard searching, instance.pages.first?.document === view.document else { return }
         matches.append(instance)
-        if matches.count == 1 { showMatch() }
+        if matches.count == 1 && resumeMatch == nil { showMatch() }
     }
 
     @objc func searchEnded(_ note: Notification) {
@@ -86,11 +87,16 @@ extension Reader: NSSearchFieldDelegate, PDFDocumentDelegate {
             perform(#selector(runSearch), with: nil, afterDelay: 0)
         } else if searching {
             searching = false
-            showMatch()
+            if let (row, place) = resumeMatch {
+                resumeMatch = nil
+                let rows = matches.map { UInt64($0.pages.first.map(document.index(for:)) ?? 0) }
+                match = max(0, Int(weaver_match(rows, rows.count, UInt64(row), UInt64(place))))
+                showMatch(scroll: false)
+            } else { showMatch() }
         }
     }
 
-    func showMatch() {
+    func showMatch(scroll: Bool = true) {
         defer { refresh() }
         guard !matches.isEmpty else { resultLabel.stringValue = "No matches"; return }
         resultLabel.stringValue = "\(match + 1) of \(matches.count)"
@@ -98,7 +104,7 @@ extension Reader: NSSearchFieldDelegate, PDFDocumentDelegate {
         selection.color = NSColor.systemYellow.withAlphaComponent(0.5)
         view.highlightedSelections = [selection]
         view.setCurrentSelection(selection, animate: false)
-        view.scrollSelectionToVisible(nil)
+        if scroll { view.scrollSelectionToVisible(nil) }
     }
 
     @objc func previousMatch() { advance(-1) }

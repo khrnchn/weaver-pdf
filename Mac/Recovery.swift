@@ -6,8 +6,10 @@ extension Reader {
     var draftFolder: URL { recoveryFolder.appendingPathComponent(String(getpid())) }
 
     func saveDraft() {
-        guard window.isDocumentEdited, let document = view.document else { clearDraft(); return }
-        guard plan.revision != draftRevision, let data = document.exportData(originals: source.map(plan.originals) ?? []) else { return }
+        // The copy has no password, so a document that needs one is never left on disk this way.
+        guard window.isDocumentEdited, !needsPassword, let source else { clearDraft(); return }
+        // Build from the plan. The page on screen is missing whatever is open for editing.
+        guard plan.revision != draftRevision, let data = plan.render(source)?.exportData(originals: plan.originals(in: source)) else { return }
         draftRevision = plan.revision
         let folder = draftFolder, target = folder.appendingPathComponent(name)
         var root = recoveryFolder

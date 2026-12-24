@@ -29,9 +29,26 @@ func imagesToPDF(_ urls: [URL]) throws -> PDFDocument {
     let result = PDFDocument()
     for url in urls {
         guard url.isFileURL, url.pathExtension.lowercased() != "pdf",
-              let image = NSImage(contentsOf: url), image.isValid,
-              let page = PDFPage(image: image) else { throw FileProblem.unreadable(url.lastPathComponent) }
-        result.insert(page, at: result.pageCount)
+              let file = NSImage(contentsOf: url), file.isValid else { throw FileProblem.unreadable(url.lastPathComponent) }
+        // A TIFF can hold many pages, and NSImage alone draws only one of them.
+        var images = [file]
+        if ["tif", "tiff"].contains(url.pathExtension.lowercased()), file.representations.count > 1 {
+            images = file.representations.map { page in
+                let image = NSImage(size: page.size)
+                image.addRepresentation(page)
+                return image
+            }
+        }
+        for image in images {
+            var size = [Double(image.size.width), Double(image.size.height)]
+            let pixels = image.representations.map { max($0.pixelsWide, $0.pixelsHigh) }.max() ?? 0
+            let letter = ["US", "CA", "MX"].contains(Locale.current.region?.identifier)
+            if size.withUnsafeMutableBufferPointer({ weaver_photo($0.baseAddress, $0.count, Double(pixels), letter) }) == 1 {
+                image.size = NSSize(width: size[0], height: size[1])
+            }
+            guard let page = PDFPage(image: image) else { throw FileProblem.unreadable(url.lastPathComponent) }
+            result.insert(page, at: result.pageCount)
+        }
     }
     return result
 }

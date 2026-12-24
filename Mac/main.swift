@@ -1,7 +1,7 @@
 import PDFKit
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "--cli" || arguments.first == "--mcp" { runAutomation(arguments) }
-if arguments == ["--self-test"] { try selfTest(); try contentTests(); try bookmarkTests(); try authorTests(); try utilityTests(); exit(0) }
+if arguments == ["--self-test"] { try selfTest(); try contentTests(); try bookmarkTests(); try authorTests(); try utilityTests(); try imageTests(); try inkTests(); exit(0) }
 
 // PDFKit moves Tab between text fields only, so give the form a first look at each key.
 final class EditorWindow: NSWindow {
@@ -63,6 +63,9 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var match = 0
     var pendingQuery: String?
     var searching = false
+    // After a page edit, search again without moving: the page the shown result is on now, and its place there.
+    var resumeMatch: (row: Int, place: Int)?
+    var staleThumbnails = IndexSet()
     var source: PDFDocument?
     var plan = Plan(count: 0)
     var cleanRevision = UUID()
@@ -73,6 +76,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var launchURL: URL?
     var recoveryFolder = URL.applicationSupportDirectory.appendingPathComponent("Weaver PDF/Recovery")
     var draftRevision: UUID?
+    var needsPassword = false
     let draftQueue = DispatchQueue(label: "local.weaver.pdf.drafts")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -182,20 +186,43 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func open(_ url: URL) -> Bool {
+        // Finder and drops can still get here while a sheet shows progress.
+        guard progressSheet == nil else { NSSound.beep(); return false }
+        guard let pdf = PDFDocument(url: url) else { warn("Choose a readable PDF."); return false }
+        guard unlock(pdf, url.lastPathComponent) else { return false }
+        guard pdf.pageCount > 0 else { warn("Choose a readable PDF."); return false }
         guard canDiscard() else { return false }
-        guard let pdf = PDFDocument(url: url), !pdf.isLocked, pdf.pageCount > 0 else {
-            warn("Choose a readable, unlocked PDF.")
-            return false
-        }
         load(pdf, url)
+        return true
+    }
+
+    // Asks until the password fits. Returns false if the person gives up.
+    func unlock(_ pdf: PDFDocument, _ name: String) -> Bool {
+        var wrong = false
+        while pdf.isLocked {
+            let alert = NSAlert()
+            alert.messageText = "“\(name)” needs a password"
+            alert.informativeText = wrong ? "That password did not work. Try again." : "Weaver does not store it. Copies you export will open without a password."
+            let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 24))
+            field.setAccessibilityLabel("Password")
+            alert.accessoryView = field
+            alert.addButton(withTitle: "Open")
+            alert.addButton(withTitle: "Cancel")
+            alert.window.initialFirstResponder = field
+            guard alert.runModal() == .alertFirstButtonReturn else { return false }
+            wrong = !pdf.unlock(withPassword: field.stringValue)
+        }
         return true
     }
 
     func load(_ pdf: PDFDocument, _ url: URL) {
         // Marks are drawn on the visible pages and must never reach the source, so open it twice.
         // PDFDocument.copy() shares its pages.
-        guard let shown = pdf.documentURL.flatMap(PDFDocument.init(url:))
-                ?? pdf.dataRepresentation().flatMap(PDFDocument.init(data:)), shown.pageCount == pdf.pageCount else {
+        let again = pdf.documentURL.flatMap(PDFDocument.init(url:))
+        // A second copy of a locked file is locked too, so copy the pages that were unlocked.
+        let locked = again?.isLocked == true
+        guard let shown = locked ? Plan(count: pdf.pageCount).render(pdf)
+                : again ?? pdf.dataRepresentation().flatMap(PDFDocument.init(data:)), shown.pageCount == pdf.pageCount else {
             warn("Could not read every page.")
             return
         }
@@ -205,6 +232,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         tool = .select
         closeFind()
         source = pdf
+        needsPassword = locked
         name = url.lastPathComponent
         plan = Plan(count: pdf.pageCount)
         cleanRevision = plan.revision
@@ -329,7 +357,14 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.picked = nil
         view.leaveField()
         rail.display(nil)
+        var resume: (row: Int, place: Int)?
+        if finding, matches.indices.contains(match), let old = view.document {
+            let rows = matches.map { $0.pages.first.map(old.index(for:)) ?? 0 }
+            let id = last.pages.indices.contains(rows[match]) ? last.pages[rows[match]] / 4 : nil
+            resume = (plan.pages.firstIndex { $0 / 4 == id } ?? plan.selection, rows[..<match].filter { $0 == rows[match] }.count)
+        }
         resetSearch()
+        resumeMatch = resume
         display(document)
         if fitMode == .none { view.scaleFactor = scale } else { applyFit() }
         view.layoutDocumentView()

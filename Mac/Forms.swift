@@ -206,12 +206,21 @@ extension Reader {
             let previous = plan.forms[id] ?? plan.sourcePage(row, in: source)?.formValues
             if previous != fields {
                 plan.forms[id] = fields
+                staleThumbnails.insert(row)
                 changed = true
             }
         }
         if changed {
+            // Typing changes the page with every key, so wait for a pause.
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(redrawThumbnails), object: nil)
+            perform(#selector(redrawThumbnails), with: nil, afterDelay: 0.3, inModes: [.common])
             plan.revision = UUID()
             window.isDocumentEdited = true
         }
+    }
+
+    @objc func redrawThumbnails() {
+        rail.redraw(staleThumbnails.intersection(IndexSet(integersIn: 0..<rail.table.numberOfRows)))
+        staleThumbnails.removeAll()
     }
 }

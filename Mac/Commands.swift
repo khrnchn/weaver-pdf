@@ -139,6 +139,8 @@ extension Reader: NSMenuItemValidation {
     }
 
     func available(_ action: Selector) -> Bool {
+        // A progress sheet stops clicks but not shortcuts, and its result belongs to the document as it was.
+        if progressSheet != nil { return false }
         if action == #selector(choose) || action == #selector(importImages) { return true }
         guard let source else { return false }
         switch action {

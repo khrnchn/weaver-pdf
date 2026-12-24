@@ -24,7 +24,9 @@ The bootstrap script verifies the Blood 0.0.21 archive against its SHA-256 check
 
 ## Work with a PDF
 
-Drop one file on the welcome screen or press ⌘O. Use File → Create PDF from Images to start with JPEG, PNG, HEIC or TIFF files. You can change page order before exporting.
+Drop one file on the welcome screen or press ⌘O. Use File → Create PDF from Images to start with JPEG, PNG, HEIC or TIFF files. Every page of a TIFF is included, and large photos are sized to fit A4 or Letter without losing pixels. You can change page order before exporting.
+
+If a PDF needs a password, Weaver asks for it and does not store it. Copies you export open without a password. Weaver keeps no recovery copy of these files, since it would be readable without the password.
 
 | Action | Keyboard |
 | --- | --- |
@@ -100,13 +102,13 @@ weaver=.build/Weaver.app/Contents/MacOS/Weaver
 
 ## Limits and verification
 
-Work on copies of simple documents. Bookmarks, links between pages, and the title and author survive page edits. A bookmark is dropped when its page is removed. Rebuilding pages can still lose attachments, custom metadata, advanced form behavior and digital signatures. Locked files are unsupported. Search requires selectable text, so use Read Scans first on a scan. Rendering, image conversion and compression can block the UI on large inputs.
+Work on copies of simple documents. Bookmarks, links between pages, and the title and author survive page edits. A bookmark is dropped when its page is removed. Rebuilding pages can still lose attachments, custom metadata, advanced form behavior and digital signatures. The command line and local server cannot open files that need a password. Search requires selectable text, so use Read Scans first on a scan. Rendering, image conversion and compression can block the UI on large inputs.
 
 `make test` checks Blood, generated PDF round trips, source preservation, export safety, utilities, automation, AppKit layout, key events and markup. Use `WEAVER_CAPTURE=1 make test` to write local light and dark captures and a generated markup sample under `.build`.
 
 ## How it works
 
-[Blood](https://github.com/anomalyco/blood) manages page identities, order, rotation and extraction in a static library. The Swift app uses AppKit for controls, PDFKit for rendering and annotations, and Quartz for image optimization. `Mac/Content.swift` edits page text without third-party code. PDFKit first rewrites the page into a regular form, Weaver changes only the affected text operators, and the result is kept only if the page gained and lost exactly the letters you asked for. The app, CLI and stdio server share the page plan and export checks.
+[Blood](https://github.com/anomalyco/blood) manages page identities, order, rotation and extraction, the size of photo pages, ink geometry and which search result to stay on after an edit, in a static library. The Swift app uses AppKit for controls, PDFKit for rendering and annotations, and Quartz for image optimization. `Mac/Content.swift` edits page text without third-party code. PDFKit first rewrites the page into a regular form, Weaver changes only the affected text operators, and the result is kept only if the page gained and lost exactly the letters you asked for. The app, CLI and stdio server share the page plan and export checks.
 
 ## Contributing and license
 

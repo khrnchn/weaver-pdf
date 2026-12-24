@@ -59,7 +59,7 @@ extension Reader {
     func uiTest(_ group: String?) {
         window.makeKeyAndOrderFront(nil)
         if group == "crash" { crash() }
-        if group == nil || group == "layout" { layoutTest(); recoveryTest() }
+        if group == nil || group == "layout" { layoutTest(); recoveryTest(); guardTest() }
         if group == nil || group == "canvas" { zoomTest(); contentTest(); editingTest(); flatTest(); sharpTest() }
         if group == nil || group == "pages" { organizeTest(); selectionTest(); shortPageTest(); focusTest(); printTest(); formTest(); fillTest(); scanTest(); compressTest() }
     }

@@ -154,6 +154,7 @@ extension Reader {
         [label, bar, cancel].forEach { sheet.contentView!.addSubview($0) }
         progressSheet = sheet
         window.beginSheet(sheet)
+        refresh()
         return (label, bar)
     }
 
@@ -162,5 +163,6 @@ extension Reader {
         progressSheet = nil
         window.endSheet(sheet)
         sheet.orderOut(nil)
+        refresh()
     }
 }

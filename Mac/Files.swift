@@ -10,12 +10,19 @@ extension Reader {
         panel.prompt = "Append"
         guard panel.runModal() == .OK else { return }
         var next = plan
+        var locked = false
         for url in panel.urls {
-            guard let doc = PDFDocument(url: url), next.append(doc) else {
-                warn("Cannot append \(url.lastPathComponent). Choose unlocked PDFs that allow page changes.")
+            let doc = PDFDocument(url: url)
+            if let doc, doc.isLocked {
+                guard unlock(doc, url.lastPathComponent) else { return }
+                locked = true
+            }
+            guard let doc, next.append(doc) else {
+                warn("Cannot append \(url.lastPathComponent). Choose PDFs that allow page changes.")
                 return
             }
         }
+        if locked { needsPassword = true }
         next.selection = plan.pages.count
         commit(next)
     }
@@ -44,8 +51,9 @@ extension Reader {
         }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = (name as NSString).deletingPathExtension + " - Part.pdf"
+        panel.nameFieldStringValue = freeName((name as NSString).deletingPathExtension + " - Part", in: panel.directoryURL, parts: parts.count)
         panel.message = "Creates \(parts.count) new files, numbered from 1."
+        if needsPassword { panel.message += "\nThey will open without a password." }
         panel.prompt = "Split"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { _ = try writeParts(parts, of: source, to: url) }
@@ -85,15 +93,33 @@ extension Reader {
     func saveOutput(_ output: PDFOutput, suffix: String, note: String, missing: [String], accessory: NSView? = nil) -> Bool {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = (name as NSString).deletingPathExtension + " - " + suffix + ".pdf"
+        panel.nameFieldStringValue = freeName((name as NSString).deletingPathExtension + " - " + suffix, in: panel.directoryURL)
         panel.message = output.summary + "\n" + note
         if !missing.isEmpty { panel.message += "\nRequired and still empty: " + missing.joined(separator: ", ") + "." }
+        if needsPassword { panel.message += "\nThis copy will open without a password." }
         panel.accessoryView = accessory
-        guard panel.runModal() == .OK, let url = panel.url else { return false }
-        do { try output.write(to: url) } catch {
-            NSAlert(error: error).runModal()
-            return false
+        while true {
+            guard panel.runModal() == .OK, let url = panel.url else { return false }
+            do { try output.write(to: url); return true }
+            catch FileProblem.invalidOutput {
+                // The panel offers to replace files, which Weaver never does. Ask again with a name that is free.
+                NSAlert(error: FileProblem.invalidOutput).runModal()
+                panel.nameFieldStringValue = freeName(url.deletingPathExtension().lastPathComponent, in: url.deletingLastPathComponent())
+            } catch {
+                NSAlert(error: error).runModal()
+                return false
+            }
         }
-        return true
+    }
+
+    // Check names one at a time. Listing a folder can make macOS ask for permission. Split adds -1, -2 and so on.
+    func freeName(_ base: String, in folder: URL?, parts: Int = 0) -> String {
+        var name = base, number = 1
+        let endings = parts == 0 ? [".pdf"] : (1...parts).map { "-\($0).pdf" }
+        while let folder, endings.contains(where: { FileManager.default.fileExists(atPath: folder.appendingPathComponent(name + $0).path) }) {
+            number += 1
+            name = "\(base) \(number)"
+        }
+        return name + ".pdf"
     }
 }
