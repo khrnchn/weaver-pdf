@@ -334,6 +334,9 @@ extension Reader {
         let drag = Drag(board, from: rail.table)
         check(rail.tableView(rail.table, validateDrop: drag, proposedRow: 0, proposedDropOperation: .on) == .move
               && rail.tableView(rail.table, acceptDrop: drag, row: 0, dropOperation: .above), "drop was refused")
+        // The move is queued behind the drag session, and a busy Mac can take a while to reach it.
+        let deadline = Date().addingTimeInterval(5)
+        while history.count == steps, Date() < deadline { settle() }
         settle()
         check(plan.pages == [8,12,0,4] && rail.selection == IndexSet([0,1]), "dropped pages to \(plan.pages)")
         check(rail.tableView(rail.table, validateDrop: Drag(board, from: nil), proposedRow: 0,
