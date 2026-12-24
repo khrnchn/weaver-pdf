@@ -15,7 +15,9 @@ struct FormValue: Equatable {
             text = ""
         } else {
             checked = nil
-            text = widget.widgetStringValue ?? ""
+            // A field shows the whole value of a longer one with the same name, but can only store what fits its limit.
+            let value = widget.widgetStringValue ?? "", limit = type == .text ? widget.maximumLength : 0
+            text = limit > 0 ? String(value.prefix(limit)) : value
         }
     }
 
@@ -70,9 +72,15 @@ extension PDFDocument {
 
     // `originals` holds the untouched page behind each page.
     func exportData(_ options: [PDFDocumentWriteOption: Any] = [:], originals: [PDFPage] = []) -> Data? {
-        guard let data = dataRepresentation(options: options) else { return nil }
         let pages = (0..<pageCount).map { page(at: $0)! }
         let widgets = pages.enumerated().flatMap { row, page in page.formWidgets.map { (row, $0) } }
+        // Fields with one name share a value on screen, but PDFKit saves the ones not typed in with an older value
+        // and drawing. Setting the value again renews both. The field with the most room goes last, so it is not cut short.
+        for (_, shared) in Dictionary(grouping: widgets.map(\.1).filter { $0.widgetFieldType != .button }, by: \.fieldName) where shared.count > 1 {
+            let room = shared.map { ($0, $0.widgetStringValue, $0.maximumLength > 0 ? $0.maximumLength : Int.max) }.sorted { $0.2 < $1.2 }
+            for (widget, value, _) in room where value != nil { widget.widgetStringValue = value }
+        }
+        guard let data = dataRepresentation(options: options) else { return nil }
         // Text boxes need a rewrite too: PDFKit leaves out the length of the fonts they embed.
         guard !widgets.isEmpty || pages.contains(where: { $0.annotations.contains { $0.type == "FreeText" } }) else { return data }
         let (fields, text) = described(widgets.filter { $0.1.widgetFieldType == .button })
