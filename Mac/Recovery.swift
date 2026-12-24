@@ -42,6 +42,8 @@ extension Reader {
         func date(_ url: URL) -> Date { (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
         return ((try? files.contentsOfDirectory(at: recoveryFolder, includingPropertiesForKeys: nil)) ?? []).filter { folder in
             guard let process = folder.lastPathComponent.split(separator: ".").first.flatMap({ Int32($0) }), process != getpid() else { return false }
+            // macOS can list an app for a moment after it dies.
+            if kill(process, 0) != 0 { return true }
             let app = NSRunningApplication(processIdentifier: process)
             return app == nil || app!.bundleIdentifier != Bundle.main.bundleIdentifier
         }.flatMap { (try? files.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
