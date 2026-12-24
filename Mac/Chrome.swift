@@ -306,7 +306,7 @@ extension Reader {
         tool("Signature", "signature", #selector(sign), "Draw and place a signature")
         tool("Add PDFs", "doc.badge.plus", #selector(combine), "Append PDFs to this one (⇧⌘O)")
         tool("Images", "photo.on.rectangle", #selector(importImages), "Create a PDF from images")
-        tool("Compress", "arrow.down.right.and.arrow.up.left", #selector(compressCopy), "Export a smaller copy")
+        tool("Compress", "arrow.down.right.and.arrow.up.left", #selector(compressCopy), "Export a smaller copy, or one under a size you choose")
         tool("Print", "printer", #selector(printPages), "Print with your changes (⌘P)")
         tool("Read Scans", "text.viewfinder", #selector(recognize), "Make scanned pages searchable. Pages stay on this Mac.")
         tool("Rotate", "rotate.right", #selector(rotate), "Rotate selected pages clockwise (⌘R)")

@@ -74,7 +74,7 @@ Choose **Read Scans** on the Pages tab to make scanned pages searchable. Apple V
 
 Choose **Signature**, draw in the box and optionally check **Save to this Mac’s Keychain** before clicking **Place Signature**. Move the pointer to preview your ink, click to place it or press Escape to cancel. Saving is separate from placement. Next time, the saved drawing appears automatically. Use **Clear** to draw again, check **Replace saved signature** to update it, or choose **Forget Saved Signature** to remove it. This keeps one reusable drawing. Ink signatures have no cryptographic signing function.
 
-Use File → Export Compressed Copy for lossy screen optimization. The save panel reports sizes. Weaver declines a compressed copy that would be larger or unchanged. Extraction, splitting and compression leave the working document's unsaved state intact.
+Choose **Compress** for a smaller copy. Pick Balanced, or a limit such as Under 5 MB, or type your own such as 3 MB or 500 KB. With a limit, Weaver keeps the best of four image qualities that fits, and tells you the smallest readable size if none does. The save panel shows the sizes and a close view of the page before and after, so you can check small print first. You can cancel while it works. Weaver declines a compressed copy that would be larger or unchanged. Extraction, splitting and compression leave the working document's unsaved state intact.
 
 ## Local automation
 

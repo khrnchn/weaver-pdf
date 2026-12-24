@@ -71,23 +71,29 @@ extension Reader {
         return job
     }
 
-    func save(_ doc: PDFDocument, suffix: String, compress: Bool = false, of pages: Plan) -> Bool {
+    func save(_ doc: PDFDocument, suffix: String, of pages: Plan) -> Bool {
         do {
-            let output = try PDFOutput(doc, compress: compress, originals: source.map(pages.originals) ?? [])
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.pdf]
-            panel.nameFieldStringValue = (name as NSString).deletingPathExtension + " - " + suffix + ".pdf"
-            panel.message = output.summary + (compress
-                ? "\nOptimized for screens. Images may lose detail."
-                : "\nChoose a new filename.")
-            let missing = doc.missingFields
-            if !missing.isEmpty { panel.message += "\nRequired and still empty: " + missing.joined(separator: ", ") + "." }
-            guard panel.runModal() == .OK, let url = panel.url else { return false }
-            try output.write(to: url)
-            return true
+            let output = try PDFOutput(doc, originals: source.map(pages.originals) ?? [])
+            return saveOutput(output, suffix: suffix, note: "Choose a new filename.", missing: doc.missingFields)
         } catch {
             NSAlert(error: error).runModal()
             return false
         }
+    }
+
+    @discardableResult
+    func saveOutput(_ output: PDFOutput, suffix: String, note: String, missing: [String], accessory: NSView? = nil) -> Bool {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = (name as NSString).deletingPathExtension + " - " + suffix + ".pdf"
+        panel.message = output.summary + "\n" + note
+        if !missing.isEmpty { panel.message += "\nRequired and still empty: " + missing.joined(separator: ", ") + "." }
+        panel.accessoryView = accessory
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        do { try output.write(to: url) } catch {
+            NSAlert(error: error).runModal()
+            return false
+        }
+        return true
     }
 }

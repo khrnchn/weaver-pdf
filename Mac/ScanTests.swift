@@ -28,15 +28,15 @@ extension Reader {
         change(.rotate)
         func finish() {
             let limit = Date().addingTimeInterval(20)
-            while scanSheet != nil, Date() < limit { settle(0.02) }
-            check(scanSheet == nil, "reading the scans did not finish")
+            while progressSheet != nil, Date() < limit { settle(0.02) }
+            check(progressSheet == nil, "reading the scans did not finish")
         }
         let before = plan.revision, steps = history.count
         recognize()
-        check(scanSheet != nil && window.attachedSheet === scanSheet, "no progress is shown")
-        cancelRecognize()
+        check(progressSheet != nil && window.attachedSheet === progressSheet, "no progress is shown")
+        cancelProgress()
         settle(0.5)
-        check(scanSheet == nil && window.attachedSheet == nil && plan.revision == before, "Cancel left something behind")
+        check(progressSheet == nil && window.attachedSheet == nil && plan.revision == before, "Cancel left something behind")
 
         recognize()
         capture("scan-progress")

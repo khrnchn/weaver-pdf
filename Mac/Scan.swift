@@ -89,28 +89,18 @@ extension Reader {
     // One page at a time. The sheet blocks edits meanwhile, and closing it stops the work.
     @objc func recognize() {
         view.finishEditing()
-        guard available(#selector(recognize)), scanSheet == nil, let source else { return }
+        guard available(#selector(recognize)), progressSheet == nil, let source else { return }
         let rows = plan.pages.indices
-        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 118), styleMask: .titled, backing: .buffered, defer: false)
-        let label = NSTextField(labelWithString: "")
-        label.frame = NSRect(x: 20, y: 82, width: 300, height: 18)
-        let bar = NSProgressIndicator(frame: NSRect(x: 20, y: 54, width: 300, height: 20))
-        bar.isIndeterminate = false
+        let (label, bar) = openProgress()
         bar.maxValue = Double(rows.count)
-        bar.setAccessibilityLabel("Reading progress")
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelRecognize))
-        cancel.keyEquivalent = "\u{1b}"
-        cancel.frame = NSRect(x: 230, y: 12, width: 96, height: 32)
-        [label, bar, cancel].forEach { sheet.contentView!.addSubview($0) }
-        scanSheet = sheet
-        window.beginSheet(sheet)
+        let sheet = progressSheet
 
         var next = plan
         var failed = [Int]()
         func read(_ step: Int) {
-            guard scanSheet === sheet else { return }
+            guard progressSheet === sheet else { return }
             guard step < rows.count else {
-                cancelRecognize()
+                cancelProgress()
                 let found = next.contents != plan.contents
                 if found { commit(next) }
                 if !failed.isEmpty { warn("Could not add text to page \(failed.map(String.init).joined(separator: ", ")).") }
@@ -151,9 +141,25 @@ extension Reader {
         read(0)
     }
 
-    @objc func cancelRecognize() {
-        guard let sheet = scanSheet else { return }
-        scanSheet = nil
+    func openProgress() -> (NSTextField, NSProgressIndicator) {
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 118), styleMask: .titled, backing: .buffered, defer: false)
+        let label = NSTextField(labelWithString: "")
+        label.frame = NSRect(x: 20, y: 82, width: 300, height: 18)
+        let bar = NSProgressIndicator(frame: NSRect(x: 20, y: 54, width: 300, height: 20))
+        bar.isIndeterminate = false
+        bar.setAccessibilityLabel("Progress")
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelProgress))
+        cancel.keyEquivalent = "\u{1b}"
+        cancel.frame = NSRect(x: 230, y: 12, width: 96, height: 32)
+        [label, bar, cancel].forEach { sheet.contentView!.addSubview($0) }
+        progressSheet = sheet
+        window.beginSheet(sheet)
+        return (label, bar)
+    }
+
+    @objc func cancelProgress() {
+        guard let sheet = progressSheet else { return }
+        progressSheet = nil
         window.endSheet(sheet)
         sheet.orderOut(nil)
     }

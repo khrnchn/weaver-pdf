@@ -7,12 +7,14 @@ enum FileProblem: LocalizedError {
     case invalidOutput
     case verification
     case noSavings(Int)
+    case tooLarge(Int)
 
     var errorDescription: String? {
         switch self {
         case let .unreadable(name): return "Could not read \(name)."
         case .invalidOutput: return "Choose a new PDF filename to keep existing files intact."
         case .verification: return "Weaver could not reopen every page of the output."
+        case let .tooLarge(bytes): return "This PDF cannot get that small and stay readable. The smallest is \(sizeLabel(bytes)). No file was written."
         case let .noSavings(bytes): return "Compression would not reduce this \(sizeLabel(bytes)) PDF. No file was written."
         }
     }
@@ -39,12 +41,16 @@ struct PDFOutput {
     let pages: Int
     let originalSize: Int?
 
-    init(_ doc: PDFDocument, compress: Bool = false, originals: [PDFPage] = []) throws {
+    init(_ doc: PDFDocument, compress: Bool = false, filter: QuartzFilter? = nil, originals: [PDFPage] = [], baseline known: Int? = nil) throws {
         guard doc.pageCount > 0, let original = doc.exportData(originals: originals) else { throw FileProblem.verification }
-        if compress {
+        if let filter {
+            guard let filtered = doc.exportData([PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter], originals: originals) else { throw FileProblem.verification }
+            originalSize = original.count
+            data = filtered
+        } else if compress {
             let options: [PDFDocumentWriteOption: Any] = [.saveImagesAsJPEGOption: true,
                                                            .optimizeImagesForScreenOption: true]
-            let baseline = (try? doc.documentURL?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? original.count
+            let baseline = known ?? (try? doc.documentURL?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? original.count
             var candidate = doc.exportData(options, originals: originals)
             if (candidate?.count ?? baseline) >= baseline {
                 let url = URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter")
@@ -70,7 +76,7 @@ struct PDFOutput {
             guard let source = doc.page(at: i), source.formValues == page.formValues else {
                 throw FileProblem.verification
             }
-            if compress {
+            if compress || filter != nil {
                 guard source.rotation == page.rotation,
                       source.string == page.string,
                       source.annotations.filter({ $0.type != "Popup" }).count ==
@@ -131,12 +137,5 @@ extension Reader {
             cleanRevision = UUID()
             window.isDocumentEdited = true
         } catch { NSAlert(error: error).runModal() }
-    }
-
-    @objc func compressCopy() {
-        view.finishEditing()
-        captureForms()
-        guard let doc = view.document else { return }
-        _ = save(doc, suffix: "Compressed", compress: true, of: plan)
     }
 }

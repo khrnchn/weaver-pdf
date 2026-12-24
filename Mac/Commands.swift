@@ -23,7 +23,7 @@ extension Reader: NSMenuItemValidation {
         add(file, "Append PDFs…", #selector(combine), "o", [.command, .shift])
         add(file, "Extract Selected Pages…", #selector(extract), "e", [.command, .shift])
         add(file, "Split Before Selected Pages…", #selector(splitCopy))
-        add(file, "Export Compressed Copy…", #selector(compressCopy))
+        add(file, "Compress a Copy…", #selector(compressCopy))
         add(file, "Export Copy…", #selector(exportCopy), "s")
         file.addItem(.separator())
         add(file, "Print…", #selector(printPages), "p")
