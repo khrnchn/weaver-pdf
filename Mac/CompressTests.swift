@@ -80,6 +80,49 @@ extension Reader {
         settle(1)
         check(result == nil && window.attachedSheet == nil, "Cancel still produced \(String(describing: result))")
         check(plan.revision == revision, "compressing changed the document")
+
+        // Two fonts share one embedded file, and each knows the text of one page. The filter merges them and keeps one map.
+        let words = samplePDF(["ABCDEF", ""])
+        words.insert(PDFPage(image: picture)!, at: 2)
+        var file = try! PageFile(words.exportData()!)
+        let descriptor = file.objects.values.compactMap { $0.head.dict?["FontDescriptor"] }.first!
+        let next = file.objects.keys.max()! + 1
+        func node(_ text: String) -> PDFNode { var lexer = PDFLexer(bytes: Array(text.utf8)); return lexer.next()! }
+        file.objects[next] = .init(head: node("<</Type/Font/Subtype/CIDFontType2/BaseFont/ABCDEF+Shared/CIDToGIDMap/Identity/DW 700" +
+            "/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor \(descriptor.source)>>"))
+        for (i, page) in file.pages().prefix(2).enumerated() {
+            let codes = [1, 2, 3].map { $0 + i * 3 }, first = next + 1 + i * 3
+            let map = codes.map { String(format: "1 beginbfchar\n<%04X> <%04X>\nendbfchar\n", $0, 64 + $0) }.joined()
+            file.objects[first] = .init(head: node("<</Type/Font/Subtype/Type0/BaseFont/ABCDEF+Shared/Encoding/Identity-H/DescendantFonts[\(next) 0 R]/ToUnicode \(first + 1) 0 R>>"))
+            file.objects[first + 1] = .init(head: .dict([:]), stream: Array(("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /Test def\n/CMapType 2 def\n" +
+                "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n\(map)endcmap\nend\nend").utf8))
+            file.objects[first + 2] = .init(head: .dict([:]), stream: Array("BT /F1 26 Tf 42 570 Td <\(codes.map { String(format: "%04X", $0) }.joined())> Tj ET".utf8))
+            var entries = file.objects[page]!.head.dict!
+            entries["Resources"] = node("<</Font<</F1 \(first) 0 R>>>>")
+            entries["Contents"] = .ref(first + 2)
+            file.objects[page]!.head = .dict(entries)
+        }
+        let shared = PDFDocument(data: file.data())!
+        check(shared.page(at: 0)!.string == "ABC" && shared.page(at: 1)!.string == "DEF", "the test file reads \(shared.string ?? "nothing")")
+        load(shared, URL(fileURLWithPath: "Shared.pdf"))
+        run(file.data().count / 3)
+        finish()
+        if case let .success(done)? = result {
+            let saved = PDFDocument(data: done.output.data)!
+            let read = (0..<2).map { saved.page(at: $0)!.string!.filter { !$0.isWhitespace } }
+            check(read == ["ABC", "DEF"], "compressing kept only \(read)")
+        } else { check(false, "a file with a shared font was refused: \(String(describing: result))") }
+
+        // Text alone does not get smaller. The message gives the size on disk, which a new export can exceed.
+        let plain = FileManager.default.temporaryDirectory.appendingPathComponent("Weaver-\(UUID()).pdf")
+        try! samplePDF(["Only text"]).exportData()!.write(to: plain)
+        defer { try? FileManager.default.removeItem(at: plain) }
+        let size = try! Data(contentsOf: plain).count
+        load(PDFDocument(url: plain)!, plain)
+        run(1000)
+        finish()
+        if case let .failure(FileProblem.noSavings(bytes))? = result { check(bytes == size, "the message says \(bytes) of \(size) bytes") }
+        else { check(false, "a file that cannot shrink gave \(String(describing: result))") }
         print("PASS: compression meets a size limit or says why not, keeps text and form choices, and can be cancelled")
     }
 }

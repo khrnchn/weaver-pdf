@@ -8,6 +8,7 @@ enum FileProblem: LocalizedError {
     case verification
     case noSavings(Int)
     case tooLarge(Int)
+    case lostText(Int)
 
     var errorDescription: String? {
         switch self {
@@ -15,6 +16,7 @@ enum FileProblem: LocalizedError {
         case .invalidOutput: return "Choose a new PDF filename to keep existing files intact."
         case .verification: return "Weaver could not reopen every page of the output."
         case let .tooLarge(bytes): return "This PDF cannot get that small and stay readable. The smallest is \(sizeLabel(bytes)). No file was written."
+        case let .lostText(page): return "Compressing would damage the text on page \(page), so it could not be searched or copied. No file was written."
         case let .noSavings(bytes): return "Compression would not reduce this \(sizeLabel(bytes)) PDF. No file was written."
         }
     }
@@ -60,8 +62,20 @@ struct PDFOutput {
 
     init(_ doc: PDFDocument, compress: Bool = false, filter: QuartzFilter? = nil, originals: [PDFPage] = [], baseline known: Int? = nil) throws {
         guard doc.pageCount > 0, let original = doc.exportData(originals: originals) else { throw FileProblem.verification }
+        func apply(_ filter: QuartzFilter) -> Data? {
+            guard let result = doc.exportData([PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter], originals: originals) else { return nil }
+            var count: UInt64 = 0
+            let bytes = original.withUnsafeBytes { old in
+                result.withUnsafeBytes { new in
+                    weaver_restore_text(old.bindMemory(to: UInt8.self).baseAddress, old.count, new.bindMemory(to: UInt8.self).baseAddress, new.count, &count)
+                }
+            }
+            guard blood_last_trap_code() == 0 else { return nil }
+            guard let bytes else { return result }
+            return Data(bytesNoCopy: bytes, count: Int(count), deallocator: .free)
+        }
         if let filter {
-            guard let filtered = doc.exportData([PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter], originals: originals) else { throw FileProblem.verification }
+            guard let filtered = apply(filter) else { throw FileProblem.verification }
             originalSize = original.count
             data = filtered
         } else if compress {
@@ -72,7 +86,7 @@ struct PDFOutput {
             if (candidate?.count ?? baseline) >= baseline {
                 let url = URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter")
                 if let filter = QuartzFilter(url: url) {
-                    candidate = doc.exportData([PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter], originals: originals)
+                    candidate = apply(filter)
                 }
             }
             guard let optimized = candidate, optimized.count < baseline else { throw FileProblem.noSavings(baseline) }
@@ -95,9 +109,11 @@ struct PDFOutput {
             }
             if compress || filter != nil {
                 guard source.rotation == page.rotation,
-                      source.string == page.string,
                       source.annotations.filter({ $0.type != "Popup" }).count ==
                         page.annotations.filter({ $0.type != "Popup" }).count else { throw FileProblem.verification }
+                var before = source.string ?? "", after = page.string ?? ""
+                let kept = before.withUTF8 { old in after.withUTF8 { weaver_kept_text(old.baseAddress, old.count, $0.baseAddress, $0.count) } }
+                guard blood_last_trap_code() == 0, kept else { throw FileProblem.lostText(i + 1) }
             }
         }
     }

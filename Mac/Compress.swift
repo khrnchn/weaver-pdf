@@ -15,13 +15,13 @@ func sizeLimit(_ text: String) -> Int? {
     return Int(bytes)
 }
 
-private func shrink(_ data: Data, under limit: Int, stopped: () -> Bool) throws -> PDFOutput {
+private func shrink(_ data: Data, under limit: Int, baseline: Int, stopped: () -> Bool) throws -> PDFOutput {
     guard let fits = PDFDocument(data: data) else { throw FileProblem.verification }
-    var sizes = [UInt64(data.count)], setting = [0.0, 0.0], latest: PDFOutput?
+    var sizes = [UInt64(data.count)], setting = [0.0, 0.0], latest: PDFOutput?, damage: FileProblem?
     while true {
         let next = setting.withUnsafeMutableBufferPointer { weaver_shrink(UInt64(limit), sizes, sizes.count, $0.baseAddress, $0.count) }
         guard blood_last_trap_code() == 0 else { throw FileProblem.verification }
-        if next < 0 { throw FileProblem.tooLarge(Int(-next)) }
+        if next < 0 { throw damage ?? (-next < baseline ? .tooLarge(Int(-next)) : .noSavings(baseline)) }
         if next == 1 { return try latest ?? PDFOutput(fits) }
         if stopped() { throw CancellationError() }
         let images: [String: Any] = ["Compression Quality": setting[1], "ImageCompression": "ImageJPEGCompress",
@@ -30,9 +30,15 @@ private func shrink(_ data: Data, under limit: Int, stopped: () -> Bool) throws 
                                                      "FilterData": ["ColorSettings": ["ImageSettings": images]]]),
               let doc = PDFDocument(data: data), let untouched = PDFDocument(data: data) else { throw FileProblem.verification }
         let originals = (0..<untouched.pageCount).compactMap { untouched.page(at: $0) }
-        let output = try withExtendedLifetime(untouched) { try PDFOutput(doc, filter: filter, originals: originals) }
-        sizes.append(UInt64(output.data.count))
-        latest = output
+        do {
+            let output = try withExtendedLifetime(untouched) { try PDFOutput(doc, filter: filter, originals: originals) }
+            sizes.append(UInt64(output.data.count))
+            latest = output
+        } catch FileProblem.lostText(let page) {
+            // Count it as no smaller, so that the next setting is tried.
+            sizes.append(UInt64(data.count))
+            damage = .lostText(page)
+        }
     }
 }
 
@@ -90,7 +96,7 @@ extension Reader {
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { () throws -> Compressed in
                 let output: PDFOutput
-                if let limit { output = try shrink(data, under: limit, stopped: stopped) } else {
+                if let limit { output = try shrink(data, under: limit, baseline: baseline, stopped: stopped) } else {
                     guard let doc = PDFDocument(data: data), let untouched = PDFDocument(data: data) else { throw FileProblem.verification }
                     let originals = (0..<untouched.pageCount).compactMap { untouched.page(at: $0) }
                     output = try withExtendedLifetime(untouched) { try PDFOutput(doc, compress: true, originals: originals, baseline: baseline) }
