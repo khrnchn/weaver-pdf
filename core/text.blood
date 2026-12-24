@@ -237,7 +237,9 @@ fn read_font(mut file: core.pdf.File, key: core.pdf.Span, node: core.pdf.Node) -
                 if last < first || last - first >= 65536 || first >= 65536 { continue }
                 last = std.num.min(last, if font.wide { 65535 } else { 255 })
                 if last < first { continue }
-                spent += last - first
+                // Every code gets its own copy of the text.
+                let size = if list[i * 3 + 2] is .String(to) { to.len / 2 } else { 1 }
+                spent += (last - first) * std.num.max(size, 1)
                 if spent > MAX_CODES { fail core.pdf.TextProblem { reason: STRUCTURE } }
                 let each = file.list(list[i * 3 + 2]).to_vec()
                 for code in first..(last + 1) {
@@ -1146,6 +1148,10 @@ test "endless ranges are refused" {
     let page = page_with("", LETTERS, "beginbfrange $ranges endbfrange")?
     let file = core.pdf.parse(page)?
     assert (try read_page(mut file)).is_err()
+    let long = ""
+    for _ in 0..20000 { long.push("0041") }
+    let copies = core.pdf.parse(page_with("", LETTERS, "beginbfrange <00> <FF> <$long> endbfrange")?)?
+    assert (try read_page(mut copies)).is_err()
 }
 
 test "no damage makes an edit trap" {

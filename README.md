@@ -108,7 +108,7 @@ Work on copies of simple documents. Bookmarks, links between pages, and the titl
 
 ## How it works
 
-[Blood](https://github.com/anomalyco/blood) manages page identities, order, rotation and extraction, the size of photo pages, ink geometry and which search result to stay on after an edit, in a static library. The Swift app uses AppKit for controls, PDFKit for rendering and annotations, and Quartz for image optimization. `Mac/Content.swift` edits page text without third-party code. PDFKit first rewrites the page into a regular form, Weaver changes only the affected text operators, and the result is kept only if the page gained and lost exactly the letters you asked for. The app, CLI and stdio server share the page plan and export checks.
+[Blood](https://github.com/anomalyco/blood) manages page identities, order, rotation and extraction, the size of photo pages, ink geometry and which search result to stay on after an edit, in a static library. The Swift app uses AppKit for controls, PDFKit for rendering and annotations, and Quartz for image optimization. `core/text.blood` edits page text without third-party code. PDFKit first rewrites the page into a regular form, Weaver changes only the affected text operators, and the result is kept only if the page gained and lost exactly the letters you asked for. The app, CLI and stdio server share the page plan and export checks.
 
 ## Contributing and license
 
