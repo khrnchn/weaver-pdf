@@ -754,8 +754,9 @@ func utilityTests() throws {
         let request = """
         {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"weaver_pdf","arguments":{"operation":"rotate","inputs":["extracted.pdf"],"pages":[1],"output":"\(name)"}}}
         """
-        let reply = LocalServer.respond(request, directory: directory)!
-        let result = reply["result"] as! LocalServer.JSON
+        let bytes = try! LocalServer.respond(request, directory: directory)!
+        let reply = try! JSONSerialization.jsonObject(with: Data(bytes)) as! [String: Any]
+        let result = reply["result"] as! [String: Any]
         return result["isError"] as? Bool != true
     }
     precondition(call("rotated.pdf") && !call("rotated.pdf") && !call("../outside.pdf"))

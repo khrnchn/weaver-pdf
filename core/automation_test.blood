@@ -1,0 +1,97 @@
+namespace core
+
+fn replies(line: str, expected: str) -> bool {
+    let out = respond(std.bytes.of_str(line))
+    let text: Option<str> = try out.to_str()
+    text is .Some(got) && got == expected
+}
+
+test "command line operations, serving and errors" {
+    let cases: Vec<(str, str)> = [
+        ("--cli|split|--output|p.pdf|--pages|+2,4|a.pdf", r#">{"operation":"split","output":"p.pdf","inputs":["a.pdf"],"pages":[2,4]}"#),
+        ("--cli|combine|--output|c.pdf|a\"b.pdf|b.pdf", r#">{"operation":"combine","output":"c.pdf","inputs":["a\"b.pdf","b.pdf"]}"#),
+        ("--mcp|folder", "@"),
+        ("--cli|extract|--output|o.pdf|--pages|1,|a.pdf", "Invalid page number."),
+        ("--cli|rotate|--output|o.pdf|--pages|1", USAGE),
+        ("--mcp|a|b", USAGE),
+    ]
+    for case in cases {
+        let joined = std.bytes.Bytes.new()
+        for arg in case.0.split("|") {
+            joined.push_str(arg)
+            joined.push_byte(0)
+        }
+        let out: Vec<u8> = []
+        for _ in 0..1000 {
+            out.push(0)
+        }
+        let n = command_line(joined.view_of(), mut out).to_u64()
+        let text: Option<str> = try std.text.from_utf8_slice(out.view_of()[0..n])
+        assert text is .Some(got) && got == case.1
+    }
+}
+
+test "replies, ids, notifications and malformed lines" {
+    assert replies(r#"{"jsonrpc":"2.0","id":1,"method":"ping",}"#, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#)
+    assert replies(r#"{"jsonrpc":"2.0","id":"a\u0000","method":"no"}"#,
+        r#"{"jsonrpc":"2.0","id":"a\u0000","error":{"code":-32601,"message":"Method not found"}}"#)
+    assert replies(r#"{"jsonrpc":"2.0","id":1e2,"id":5,"method":"ping"}"#, r#"{"jsonrpc":"2.0","id":100,"result":{}}"#)
+    assert replies(r#"{"jsonrpc":"2.0","method":"tools/call"}"#, "")
+    assert replies("{\"\u{feff}jsonrpc\":\"2.0\",\"id\":\"\u{feff}a\",\"method\":\"ping\"}", r#"{"jsonrpc":"2.0","id":"a","result":{}}"#)
+    let bad_id = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid id"}}"#
+    for id in ["1.5", "null", "[]", "9223372036854775808", "1e19", "-1e400"] {
+        assert replies("{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"ping\"}", bad_id)
+    }
+    let parse = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#
+    for line in ["", "5", "{,}", "[1,,]", "{\"a\":01}", "{\"a\":1e400}", "{\"a\":1e-0001}", "{\"a\":\"\\ud800\"}", "{\"a\":\"\t\"}", "{}x", "[\"a"] {
+        assert replies(line, parse)
+    }
+    assert replies("[]", r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request"}}"#)
+}
+
+test "nesting stops at 512 containers without overflowing" {
+    let depths: Vec<u64> = [513, 514, 100000]
+    for depth in depths {
+        let line = std.bytes.Bytes.new()
+        for _ in 0..depth {
+            line.push_byte('[')
+        }
+        for _ in 0..depth {
+            line.push_byte(']')
+        }
+        assert document(line.view_of()).is_some() == (depth == 513)
+    }
+}
+
+test "tool calls decode or are refused" {
+    assert replies(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"weaver_pdf","arguments":{"operation":"rotate","inputs":["a.pdf"],"output":"b.pdf","pages":[1.0000000000000000000001]}}}"#,
+        r#">{"operation":"rotate","output":"b.pdf","inputs":["a.pdf"],"pages":[1]}"#)
+    let refused = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"Invalid tool or arguments"}}"#
+    for arguments in [r#"{"operation":"rotate","inputs":["a"],"output":"b","x":1}"#, r#"{"operation":"rotate","inputs":[1],"output":"b"}"#,
+        r#"{"operation":"rotate","inputs":["a"],"output":"b","pages":[true]}"#, r#"{"operation":"spin","inputs":[],"output":"b"}"#] {
+        assert replies("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"weaver_pdf\",\"arguments\":${arguments}}}", refused)
+    }
+}
+
+test "names, files and pages" {
+    let out: Vec<u8> = []
+    for _ in 0..100 {
+        out.push(0)
+    }
+    assert file_name(std.bytes.of_str("a.pdf"), true, mut out) == 0
+    for name in ["../a.pdf", ".a.pdf", "a/b.pdf"] {
+        assert file_name(std.bytes.of_str(name), true, mut out) == 42
+        assert file_name(std.bytes.of_str(name), false, mut out) == 0
+    }
+    assert file_name(std.bytes.of_str("a\u{0}.pdf"), false, mut out) == 18
+    let one: Vec<u8> = [1]
+    let pdf = std.bytes.of_str("PDF\u{0}")
+    let rotate = std.bytes.of_str("rotate")
+    assert files(rotate, std.bytes.of_str("Pdf"), false, pdf, one, true, mut out) == 0
+    assert files(rotate, std.bytes.of_str("pdf"), true, pdf, one, true, mut out) == 1
+    assert files(std.bytes.of_str("images"), std.bytes.of_str("pdf"), false, pdf, one, false, mut out) == 2
+    let pages: Vec<i64> = [2, 1]
+    assert page_choice(rotate, 1, pages, 2, mut out) == 0
+    assert page_choice(rotate, 1, pages, 1, mut out) > 0
+    assert page_choice(std.bytes.of_str("split"), 1, pages, 2, mut out) > 0
+}

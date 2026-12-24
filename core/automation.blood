@@ -1,0 +1,548 @@
+namespace core
+
+// Command line arguments and the MCP server's JSON-RPC, both from untrusted input.
+// Text goes back through `out`, and each export returns its length. Callers size `out` to fit.
+
+const USAGE: str = r#"Weaver --cli combine --output new.pdf a.pdf b.pdf [...]
+Weaver --cli extract|rotate --output new.pdf --pages 1,3 input.pdf
+Weaver --cli split --output part.pdf --pages 3,5 input.pdf
+Weaver --cli compress --output new.pdf input.pdf
+Weaver --cli images --output new.pdf a.png [b.jpg ...]
+Weaver --mcp DIRECTORY"#
+
+const TOOLS: str = r#"{"tools":[{"name":"weaver_pdf","description":"Create a new PDF in the chosen directory. Plain filenames only. Pages are one-based, extracted in document order. Rotate turns selected pages clockwise. Split starts a new file at each listed page and writes output-1.pdf, output-2.pdf and so on. Compression is lossy.","inputSchema":{"type":"object","required":["operation","inputs","output"],"additionalProperties":false,"properties":{"operation":{"type":"string","enum":["combine","extract","split","rotate","compress","images"]},"inputs":{"type":"array","items":{"type":"string"},"minItems":1},"output":{"type":"string"},"pages":{"type":"array","items":{"type":"integer","minimum":1},"uniqueItems":true}}}}]}"#
+
+fn give(text: [u8], mut out: [u8]) -> i64 {
+    for i in 0..text.len() {
+        out[i] = text[i]
+    }
+    text.len().to_i64()
+}
+
+fn known(operation: str) -> bool {
+    operation == "combine" || operation == "extract" || operation == "split" || operation == "rotate"
+        || operation == "compress" || operation == "images"
+}
+
+// The request Swift runs, marked with a leading `>`.
+fn request(operation: str, inputs: Vec<str>, output: str, pages: Option<Vec<i64>>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(r#">{"operation":"#)
+    std.json.push_str(mut out, operation)
+    out.push_str(r#","output":"#)
+    std.json.push_str(mut out, output)
+    out.push_str(r#","inputs":["#)
+    for i in 0..inputs.len() {
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, inputs[i])
+    }
+    out.push_byte(']')
+    if pages is .Some(list) {
+        out.push_str(r#","pages":["#)
+        for i in 0..list.len() {
+            if i > 0 { out.push_byte(',') }
+            out.push_i64(list[i])
+        }
+        out.push_byte(']')
+    }
+    out.push_byte('}')
+    out
+}
+
+// `args` are NUL-terminated and start at `--cli` or `--mcp`.
+// Write the operation to run, or `@` to serve the second argument, or else an error message.
+@export("weaver_cli")
+pub fn command_line(args: [u8], mut out: [u8]) -> i64 {
+    let words: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..args.len() {
+        if args[i] == 0 {
+            let word: Option<str> = try std.text.from_utf8_slice(args[start..i])
+            words.push(word ?? "")
+            start = i + 1
+        }
+    }
+    let usage = std.bytes.of_str(USAGE)
+    if words.len() > 0 && words[0] == "--mcp" {
+        if words.len() != 2 { return give(usage, mut out) }
+        return give(std.bytes.of_str("@"), mut out)
+    }
+    if words.len() < 5 || !known(words[1]) || words[2] != "--output" { return give(usage, mut out) }
+    let pages: Option<Vec<i64>> = .None
+    let first: u64 = 4
+    if words[4] == "--pages" {
+        if words.len() < 7 { return give(usage, mut out) }
+        let list: Vec<i64> = []
+        for part in words[5].split(",") {
+            let number: Option<i64> = try std.num.parse_i64(part)
+            let .Some(page) = number else { return give(std.bytes.of_str("Invalid page number."), mut out) }
+            list.push(page)
+        }
+        pages = .Some(list)
+        first = 6
+    }
+    let inputs: Vec<str> = []
+    for i in first..words.len() {
+        inputs.push(words[i].clone())
+    }
+    give(request(words[1], inputs, words[3], pages).view_of(), mut out)
+}
+
+// Lenient on purpose so existing clients keep working: one comma may precede a closing bracket, and a
+// negative fraction too large for a double is accepted. The top must be an object or array, 512 deep at most.
+
+fn space(s: [u8], at: u64) -> u64 {
+    let i = at
+    while i < s.len() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') { i = i + 1 }
+    i
+}
+
+// The value of the four hex digits at `at`, or 0x10000 when they are not four hex digits.
+fn hex4(s: [u8], at: u64) -> u32 {
+    if at + 4 > s.len() { return 65536 }
+    let value: u32 = 0
+    for i in at..(at + 4) {
+        let c = s[i]
+        let digit = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else { return 65536 }
+        value = value * 16 + digit.to_u32()
+    }
+    value
+}
+
+// `at` is the opening quote. Return the position after the closing one.
+fn string_end(s: [u8], at: u64) -> u64 fails { std.Malformed } {
+    let i = at + 1
+    while i < s.len() {
+        let c = s[i]
+        if c == '"' { return i + 1 }
+        if c < 32 { fail std.Malformed { at: i } }
+        if c != '\\' {
+            i = i + 1
+        } else {
+            if i + 1 >= s.len() { fail std.Malformed { at: i } }
+            let e = s[i + 1]
+            if e == 'u' {
+                let unit = hex4(s, i + 2)
+                if unit > 65535 || (unit >= 56320 && unit <= 57343) { fail std.Malformed { at: i } }
+                i = i + 6
+                // A high surrogate is only valid with its low half right after it.
+                if unit >= 55296 && unit <= 56319 {
+                    if i + 1 >= s.len() || s[i] != '\\' || s[i + 1] != 'u' { fail std.Malformed { at: i } }
+                    let low = hex4(s, i + 2)
+                    if low < 56320 || low > 57343 { fail std.Malformed { at: i } }
+                    i = i + 6
+                }
+            } else if e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' {
+                i = i + 2
+            } else {
+                fail std.Malformed { at: i }
+            }
+        }
+    }
+    fail std.Malformed { at: i }
+}
+
+fn digits_end(s: [u8], at: u64) -> u64 {
+    let i = at
+    while i < s.len() && s[i] >= '0' && s[i] <= '9' { i = i + 1 }
+    i
+}
+
+fn number_end(s: [u8], at: u64) -> u64 fails { std.Malformed } {
+    let i = at
+    if i < s.len() && s[i] == '-' { i = i + 1 }
+    let whole = digits_end(s, i)
+    if whole == i || (s[i] == '0' && whole > i + 1) { fail std.Malformed { at: i } }
+    i = whole
+    let integral = true
+    if i < s.len() && s[i] == '.' {
+        let end = digits_end(s, i + 1)
+        if end == i + 1 { fail std.Malformed { at: i } }
+        i = end
+        integral = false
+    }
+    if i < s.len() && (s[i] == 'e' || s[i] == 'E') {
+        let from = i + 1
+        if from < s.len() && (s[from] == '+' || s[from] == '-') { from = from + 1 }
+        let end = digits_end(s, from)
+        // An exponent is at most four characters, sign included.
+        if end == from || end > i + 5 { fail std.Malformed { at: i } }
+        i = end
+        integral = false
+    }
+    let text: Option<str> = try std.text.from_utf8_slice(s[at..i])
+    let number: Option<f64> = try std.num.parse_f64(text ?? "")
+    let .Some(value) = number else { fail std.Malformed { at } }
+    let huge = value > 1.7976931348623157e308
+    if huge || (integral && value < -1.7976931348623157e308) { fail std.Malformed { at } }
+    i
+}
+
+// Check the value starting at `at`, inside `depth` containers, and return the position after it.
+fn value_end(s: [u8], at: u64, depth: u64) -> u64 fails { std.Malformed } {
+    if at >= s.len() || depth > 512 { fail std.Malformed { at } }
+    let c = s[at]
+    if c == '"' { return string_end(s, at)? }
+    if c == '{' || c == '[' {
+        let close: u8 = if c == '{' { '}' } else { ']' }
+        let i = space(s, at + 1)
+        if i < s.len() && s[i] == close { return i + 1 }
+        loop {
+            if c == '{' {
+                if i >= s.len() || s[i] != '"' { fail std.Malformed { at: i } }
+                i = space(s, string_end(s, i)?)
+                if i >= s.len() || s[i] != ':' { fail std.Malformed { at: i } }
+                i = space(s, i + 1)
+            }
+            i = space(s, value_end(s, i, depth + 1)?)
+            if i >= s.len() { fail std.Malformed { at: i } }
+            if s[i] == close { return i + 1 }
+            if s[i] != ',' { fail std.Malformed { at: i } }
+            i = space(s, i + 1)
+            if i < s.len() && s[i] == close { return i + 1 }
+        }
+    }
+    for word in ["true", "false", "null"] {
+        let end = at + word.len()
+        if end <= s.len() {
+            let found: Option<str> = try std.text.from_utf8_slice(s[at..end])
+            if found is .Some(text) && text == word { return end }
+        }
+    }
+    number_end(s, at)?
+}
+
+// The functions below read a document that value_end has already accepted.
+
+fn after(s: [u8], at: u64) -> u64 {
+    let end: Option<u64> = try value_end(s, at, 0)
+    end ?? s.len()
+}
+
+fn string_at(s: [u8], at: u64) -> Option<str> {
+    if s[at] != '"' { return .None }
+    let from = at
+    let text: Option<str> = try std.json.get_str(s, mut from)
+    // One leading byte order mark is not part of a string.
+    if text is .Some(full) && full.starts_with("\u{feff}") { return .Some(full[3..full.len()].clone()) }
+    text
+}
+
+// Positions of an array's elements, or of an object's keys and values in turn.
+fn children(s: [u8], at: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let i = space(s, at + 1)
+    while i < s.len() && s[i] != '}' && s[i] != ']' {
+        found.push(i)
+        i = space(s, after(s, i))
+        if i < s.len() && (s[i] == ',' || s[i] == ':') { i = space(s, i + 1) }
+    }
+    found
+}
+
+// Find a key among an object's children. The first of repeated keys wins.
+fn member(s: [u8], parts: Vec<u64>, key: str) -> Option<u64> {
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        let name = string_at(s, parts[i]) ?? ""
+        if name == key { return .Some(parts[i + 1]) }
+        i = i + 2
+    }
+    .None
+}
+
+fn rounded(literal: str) -> Option<i64> {
+    let number: Option<f64> = try std.num.parse_f64(literal)
+    let .Some(value) = number else { return .None }
+    if !(value >= -9223372036854775808.0 && value < 9223372036854775808.0) { return .None }
+    let whole = value.to_i64()
+    if whole.to_f64() != value { return .None }
+    .Some(whole)
+}
+
+// A whole number that fits in an i64, however it is written. 1.0 and 1e2 count, 1.5 does not.
+fn integer(s: [u8], at: u64) -> Option<i64> {
+    if s[at] != '-' && (s[at] < '0' || s[at] > '9') { return .None }
+    let end = after(s, at)
+    let text: Option<str> = try std.text.from_utf8_slice(s[at..end])
+    let .Some(literal) = text else { return .None }
+    if !literal.contains(".") && !literal.contains("e") && !literal.contains("E") {
+        let plain: Option<i64> = try std.num.parse_i64(literal)
+        return plain
+    }
+    let digits = std.bytes.Bytes.new()
+    let fraction: i64 = 0
+    let point = false
+    let i = at
+    while i < end && s[i] != 'e' && s[i] != 'E' {
+        if s[i] == '.' { point = true }
+        if s[i] >= '0' && s[i] <= '9' {
+            if digits.len() > 0 || s[i] != '0' { digits.push_byte(s[i]) }
+            if point { fraction = fraction + 1 }
+        }
+        i = i + 1
+    }
+    // Up to 17 digits round as a double would.
+    if digits.len() <= 17 { return rounded(literal) }
+    let exponent: i64 = 0
+    if i < end {
+        let power: Option<str> = try std.text.from_utf8_slice(s[(i + 1)..end])
+        let parsed: Option<i64> = try std.num.parse_i64(power ?? "")
+        let .Some(value) = parsed else { return .None }
+        if value < -100000 || value > 100000 { return .None }
+        exponent = value
+    }
+    let length = digits.len()
+    while length > 0 && digits.view_of()[length - 1] == '0' {
+        length = length - 1
+        fraction = fraction - 1
+    }
+    let shift = exponent - fraction
+    if shift < 0 || length.to_i64() + shift > 19 { return .None }
+    let exact = std.bytes.Bytes.new()
+    if s[at] == '-' { exact.push_byte('-') }
+    exact.push_bytes(digits.view_of()[0..length])
+    for _ in 0..shift {
+        exact.push_byte('0')
+    }
+    let joined: Option<str> = try exact.to_str()
+    let result: Option<i64> = try std.num.parse_i64(joined ?? "")
+    result
+}
+
+// The top-level value's position, when the line is one well-formed object or array.
+fn document(s: [u8]) -> Option<u64> {
+    let bom = s.len() >= 3 && s[0] == 239 && s[1] == 187 && s[2] == 191
+    let at = space(s, if bom { 3 } else { 0 })
+    if at >= s.len() || (s[at] != '{' && s[at] != '[') { return .None }
+    let end: Option<u64> = try value_end(s, at, 0)
+    let .Some(stop) = end else { return .None }
+    if space(s, stop) != s.len() { return .None }
+    .Some(at)
+}
+
+// The id as reply text. Strings, whole numbers and booleans are accepted.
+fn reply_id(s: [u8], at: u64) -> Option<std.bytes.Bytes> {
+    let out = std.bytes.Bytes.new()
+    if string_at(s, at) is .Some(text) {
+        std.json.push_str(mut out, text)
+    } else if s[at] == 't' {
+        out.push_str("true")
+    } else if s[at] == 'f' {
+        out.push_str("false")
+    } else if integer(s, at) is .Some(number) {
+        out.push_i64(number)
+    } else {
+        return .None
+    }
+    .Some(out)
+}
+
+fn answer(id: [u8], key: str, value: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(r#"{"jsonrpc":"2.0","id":"#)
+    out.push_bytes(id)
+    out.push_str(r#",""#)
+    out.push_str(key)
+    out.push_str(r#"":"#)
+    out.push_str(value)
+    out.push_byte('}')
+    out
+}
+
+fn refusal(id: [u8], code: i64, message: str) -> std.bytes.Bytes {
+    answer(id, "error", "{\"code\":${code},\"message\":\"${message}\"}")
+}
+
+// The tool call's operation, or None when the name or arguments are wrong.
+fn tool_call(s: [u8], params: u64) -> Option<std.bytes.Bytes> {
+    let given = children(s, params)
+    let .Some(name) = member(s, given, "name") else { return .None }
+    if !(string_at(s, name) is .Some(tool) && tool == "weaver_pdf") { return .None }
+    let .Some(arguments) = member(s, given, "arguments") else { return .None }
+    if s[arguments] != '{' { return .None }
+    let parts = children(s, arguments)
+    let i: u64 = 0
+    while i < parts.len() {
+        let .Some(key) = string_at(s, parts[i]) else { return .None }
+        if key != "operation" && key != "inputs" && key != "output" && key != "pages" { return .None }
+        i = i + 2
+    }
+    let .Some(kind) = member(s, parts, "operation") else { return .None }
+    let .Some(operation) = string_at(s, kind) else { return .None }
+    if !known(operation) { return .None }
+    let .Some(target) = member(s, parts, "output") else { return .None }
+    let .Some(output) = string_at(s, target) else { return .None }
+    let .Some(sources) = member(s, parts, "inputs") else { return .None }
+    if s[sources] != '[' { return .None }
+    let inputs: Vec<str> = []
+    for at in children(s, sources) {
+        let .Some(input) = string_at(s, at) else { return .None }
+        inputs.push(input)
+    }
+    let pages: Option<Vec<i64>> = .None
+    if member(s, parts, "pages") is .Some(listed) && s[listed] != 'n' {
+        if s[listed] != '[' { return .None }
+        let numbers: Vec<i64> = []
+        for at in children(s, listed) {
+            let number = integer(s, at)
+            // Page numbers also round a long fraction to the nearest double, which ids do not.
+            if number.is_none() {
+                let text: Option<str> = try std.text.from_utf8_slice(s[at..after(s, at)])
+                if text is .Some(literal) && literal.contains(".") { number = rounded(literal) }
+            }
+            let .Some(page) = number else { return .None }
+            numbers.push(page)
+        }
+        pages = .Some(numbers)
+    }
+    .Some(request(operation, inputs, output, pages))
+}
+
+// Empty for a notification.
+fn respond(s: [u8]) -> std.bytes.Bytes {
+    let unknown = std.bytes.of_str("null")
+    let .Some(root) = document(s) else { return refusal(unknown, -32700, "Parse error") }
+    let invalid = refusal(unknown, -32600, "Invalid request")
+    if s[root] != '{' { return invalid }
+    let fields = children(s, root)
+    let .Some(version) = member(s, fields, "jsonrpc") else { return invalid }
+    if !(string_at(s, version) is .Some(v) && v == "2.0") { return invalid }
+    let .Some(named) = member(s, fields, "method") else { return invalid }
+    let .Some(method) = string_at(s, named) else { return invalid }
+    let .Some(given) = member(s, fields, "id") else { return std.bytes.Bytes.new() }
+    let .Some(number) = reply_id(s, given) else { return refusal(unknown, -32600, "Invalid id") }
+    let id = number.view_of()
+    let params: Option<u64> = .None
+    if member(s, fields, "params") is .Some(at) && s[at] == '{' { params = .Some(at) }
+    if method == "initialize" {
+        let version = "2025-11-25"
+        if params is .Some(object) && member(s, children(s, object), "protocolVersion") is .Some(at)
+            && string_at(s, at) is .Some(asked)
+            && (asked == "2024-11-05" || asked == "2025-03-26" || asked == "2025-06-18") {
+            version = asked
+        }
+        return answer(id, "result",
+            "{\"protocolVersion\":\"${version}\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"weaver\",\"version\":\"0.1.0\"}}")
+    }
+    if method == "ping" { return answer(id, "result", "{}") }
+    if method == "tools/list" { return answer(id, "result", TOOLS) }
+    if method == "tools/call" {
+        if params is .Some(object) && tool_call(s, object) is .Some(call) { return call }
+        return refusal(id, -32602, "Invalid tool or arguments")
+    }
+    refusal(id, -32601, "Method not found")
+}
+
+// Write the reply to one line, or the operation to run for it, or nothing.
+@export("weaver_mcp")
+pub fn mcp(line: [u8], mut out: [u8]) -> i64 {
+    give(respond(line).view_of(), mut out)
+}
+
+// Write the reply for the tool call in `line`, once its operation has run.
+@export("weaver_mcp_done")
+pub fn mcp_done(line: [u8], text: [u8], failed: bool, mut out: [u8]) -> i64 {
+    let .Some(root) = document(line) else { return 0 }
+    let .Some(given) = member(line, children(line, root), "id") else { return 0 }
+    let .Some(id) = reply_id(line, given) else { return 0 }
+    let result = std.bytes.Bytes.new()
+    result.push_byte('{')
+    if failed { result.push_str(r#""isError":true,"#) }
+    result.push_str(r#""content":[{"type":"text","text":"#)
+    std.json.push_str_bytes(mut result, text)
+    result.push_str("}]}")
+    let value: Option<str> = try result.to_str()
+    give(answer(id.view_of(), "result", value ?? "").view_of(), mut out)
+}
+
+// A name for the CLI is any path. The MCP server takes only a plain visible name in its directory.
+// Write the reason a name is refused, or nothing. Slashes and dots match as whole characters, so one
+// joined to a combining mark does not count.
+@export("weaver_name")
+pub fn file_name(name: [u8], plain: bool, mut out: [u8]) -> i64 {
+    let empty = name.len() == 0
+    let nul = false
+    let path = false
+    let at: u64 = 0
+    while at < name.len() {
+        let next = std.text.next_grapheme_bytes(name, at)
+        if name[at] == 0 { nul = true }
+        if next == at + 1 && (name[at] == '/' || (at == 0 && name[at] == '.')) { path = true }
+        at = next
+    }
+    if empty || nul { return give(std.bytes.of_str("Invalid file name."), mut out) }
+    if plain && path { return give(std.bytes.of_str("Use a file name in the selected directory."), mut out) }
+    0
+}
+
+// Check what the file system says about an operation's files. `extensions` are NUL-terminated, one per
+// input, and `regular` says which inputs are plain files. Return 0 when fine, 1 for a bad output, n + 2
+// for unreadable input n, or minus the length of the message written to `out`.
+@export("weaver_files")
+pub fn files(operation: [u8], target: [u8], exists: bool, extensions: [u8], regular: [u8], has_pages: bool,
+             mut out: [u8]) -> i64 {
+    let kind: Option<str> = try std.text.from_utf8_slice(operation)
+    let op = kind ?? ""
+    let allowed = if op == "images" { "png jpg jpeg heic tif tiff" } else { "pdf" }
+    let accepted = allowed.split(" ")
+    let lowered = std.bytes.Bytes.new()
+    for c in target {
+        lowered.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    let output: Option<str> = try lowered.to_str()
+    if regular.len() == 0 || !(output is .Some(ext) && ext == "pdf") || exists { return 1 }
+    let n: u64 = 0
+    let ext = std.bytes.Bytes.new()
+    for c in extensions {
+        if c != 0 {
+            ext.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+        } else {
+            let text: Option<str> = try std.text.from_utf8_slice(ext.view_of())
+            if n >= regular.len() || regular[n] == 0 || !(text is .Some(found) && accepted.contains(found)) {
+                return (n + 2).to_i64()
+            }
+            n = n + 1
+            ext.clear()
+        }
+    }
+    if n != regular.len() { return 1 }
+    let message = if has_pages && op != "extract" && op != "rotate" && op != "split" {
+        "Unexpected page list."
+    } else if op != "combine" && op != "images" && n != 1 {
+        "Expected one input."
+    } else { return 0 }
+    -give(std.bytes.of_str(message), mut out)
+}
+
+// Check the page choice against the first input's page count. Write the reason it is refused, or nothing.
+@export("weaver_pages")
+pub fn page_choice(operation: [u8], inputs: u64, pages: [i64], count: u64, mut out: [u8]) -> i64 {
+    let kind: Option<str> = try std.text.from_utf8_slice(operation)
+    let op = kind ?? ""
+    if op == "combine" {
+        if inputs > 1 { return 0 }
+        return give(std.bytes.of_str("Combine needs two or more PDFs."), mut out)
+    }
+    let seen: Vec<bool> = []
+    for _ in 0..count {
+        seen.push(false)
+    }
+    let valid = pages.len() > 0
+    for page in pages {
+        if page < 1 || page.to_u64() > count || seen[page.to_u64() - 1] {
+            valid = false
+        } else {
+            seen[page.to_u64() - 1] = true
+        }
+    }
+    if !valid { return give(std.bytes.of_str("Choose distinct page numbers in range."), mut out) }
+    if op == "split" && seen[0] { return give(std.bytes.of_str("Choose starting pages after page 1."), mut out) }
+    0
+}

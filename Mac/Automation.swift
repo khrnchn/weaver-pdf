@@ -7,47 +7,40 @@ struct UsageError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+// Blood writes its text into this buffer. Escaping grows a byte to at most six.
+private func blood(_ input: Int, _ call: (UnsafeMutablePointer<UInt8>, Int) -> Int64) throws -> [UInt8] {
+    var out = [UInt8](repeating: 0, count: input * 6 + 4096)
+    let count = out.withUnsafeMutableBufferPointer { call($0.baseAddress!, $0.count) }
+    guard blood_last_trap_code() == 0 else { throw UsageError("Weaver could not read the request.") }
+    return Array(out.prefix(Int(count)))
+}
+
+// Nil means the arguments ask for the MCP server.
+private func parse(_ arguments: [String]) throws -> Operation? {
+    let bytes: [UInt8] = arguments.flatMap { Array($0.utf8) + [0] }
+    let result = try blood(bytes.count) { weaver_cli(bytes, bytes.count, $0, $1) }
+    if result.first == UInt8(ascii: "@") { return nil }
+    guard result.first == UInt8(ascii: ">") else { throw UsageError(String(decoding: result, as: UTF8.self)) }
+    return try JSONDecoder().decode(Operation.self, from: Data(result.dropFirst()))
+}
+
 struct Operation: Decodable {
-    enum Kind: String, Decodable, CaseIterable { case combine, extract, split, rotate, compress, images }
+    enum Kind: String, Decodable { case combine, extract, split, rotate, compress, images }
     let operation: Kind
     let inputs: [String]
     let output: String
     let pages: [Int]?
 
-    static let usage = """
-    Weaver --cli combine --output new.pdf a.pdf b.pdf [...]
-    Weaver --cli extract|rotate --output new.pdf --pages 1,3 input.pdf
-    Weaver --cli split --output part.pdf --pages 3,5 input.pdf
-    Weaver --cli compress --output new.pdf input.pdf
-    Weaver --cli images --output new.pdf a.png [b.jpg ...]
-    Weaver --mcp DIRECTORY
-    """
-
     init(_ args: [String]) throws {
-        guard args.count >= 4, let kind = Kind(rawValue: args[0]), args[1] == "--output" else {
-            throw UsageError(Self.usage)
-        }
-        operation = kind
-        output = args[2]
-        if args[3] == "--pages" {
-            guard args.count >= 6 else { throw UsageError(Self.usage) }
-            pages = try args[4].split(separator: ",", omittingEmptySubsequences: false).map {
-                guard let value = Int($0) else { throw UsageError("Invalid page number.") }
-                return value
-            }
-            inputs = Array(args.dropFirst(5))
-        } else {
-            pages = nil
-            inputs = Array(args.dropFirst(3))
-        }
+        self = try parse(["--cli"] + args)!
     }
 
     func run(directory: URL? = nil) throws -> String {
-        // MCP accepts plain file names in one explicitly chosen directory.
         func resolve(_ name: String) throws -> URL {
-            guard !name.isEmpty, !name.contains("\0") else { throw UsageError("Invalid file name.") }
+            let bytes = Array(name.utf8)
+            let refusal = try blood(0) { weaver_name(bytes, bytes.count, directory != nil, $0, $1) }
+            guard refusal.isEmpty else { throw UsageError(String(decoding: refusal, as: UTF8.self)) }
             guard let directory else { return URL(fileURLWithPath: name) }
-            guard !name.contains("/"), !name.hasPrefix(".") else { throw UsageError("Use a file name in the selected directory.") }
             let url = directory.appendingPathComponent(name)
             guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else {
                 throw UsageError("Symbolic links are unavailable.")
@@ -61,37 +54,39 @@ struct Operation: Decodable {
         }
         let destination = try resolve(output)
         let urls = try inputs.map(resolve)
-        guard let first = urls.first, destination.pathExtension.lowercased() == "pdf",
-              !FileManager.default.fileExists(atPath: destination.path) else { throw FileProblem.invalidOutput }
-        for url in urls {
-            let allowed = operation == .images ? ["png", "jpg", "jpeg", "heic", "tif", "tiff"] : ["pdf"]
-            guard allowed.contains(url.pathExtension.lowercased()),
-                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
-                throw FileProblem.unreadable(url.lastPathComponent)
-            }
+        let kind = Array(operation.rawValue.utf8)
+        let target = Array(destination.pathExtension.utf8)
+        let extensions: [UInt8] = urls.flatMap { Array($0.pathExtension.utf8) + [0] }
+        let regular = urls.map { UInt8((try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true ? 1 : 0) }
+        var code: Int64 = 0
+        let message = try blood(0) {
+            code = weaver_files(kind, kind.count, target, target.count, FileManager.default.fileExists(atPath: destination.path),
+                                extensions, extensions.count, regular, regular.count, pages != nil, $0, $1)
+            return max(0, -code)
         }
-        if ![.extract, .rotate, .split].contains(operation) && pages != nil { throw UsageError("Unexpected page list.") }
-        if operation != .combine && operation != .images && urls.count != 1 { throw UsageError("Expected one input.") }
+        if code == 1 { throw FileProblem.invalidOutput }
+        if code > 1 { throw FileProblem.unreadable(urls[Int(code) - 2].lastPathComponent) }
+        guard message.isEmpty else { throw UsageError(String(decoding: message, as: UTF8.self)) }
         let doc: PDFDocument
         switch operation {
         case .images: doc = try imagesToPDF(urls)
-        case .compress: doc = try read(first)
+        case .compress: doc = try read(urls[0])
         case .extract, .rotate, .split, .combine:
-            let source = try read(first)
+            let source = try read(urls[0])
+            let numbers = (pages ?? []).map(Int64.init)
+            let refusal = try blood(0) {
+                weaver_pages(kind, kind.count, UInt64(urls.count), numbers, numbers.count, UInt64(source.pageCount), $0, $1)
+            }
+            guard refusal.isEmpty else { throw UsageError(String(decoding: refusal, as: UTF8.self)) }
             var plan = Plan(count: source.pageCount)
             if operation == .combine {
-                guard urls.count > 1 else { throw UsageError("Combine needs two or more PDFs.") }
                 for url in urls.dropFirst() {
                     guard plan.append(try read(url)) else { throw FileProblem.unreadable(url.lastPathComponent) }
                 }
             } else {
-                guard let pages, !pages.isEmpty, pages.allSatisfy({ $0 > 0 && $0 <= source.pageCount }),
-                      Set(pages).count == pages.count else { throw UsageError("Choose distinct page numbers in range.") }
-                let rows = IndexSet(pages.map { $0 - 1 })
+                let rows = IndexSet(pages!.map { $0 - 1 })
                 if operation == .split {
-                    guard let parts = plan.split(before: rows) else {
-                        throw UsageError("Choose starting pages after page 1.")
-                    }
+                    guard let parts = plan.split(before: rows) else { throw FileProblem.verification }
                     return try writeParts(parts, of: source, to: destination)
                 }
                 if operation == .extract {
@@ -113,21 +108,6 @@ struct Operation: Decodable {
 }
 
 enum LocalServer {
-    typealias JSON = [String: Any]
-    static let tool: JSON = [
-        "name": "weaver_pdf",
-        "description": "Create a new PDF in the chosen directory. Plain filenames only. Pages are one-based, extracted in document order. Rotate turns selected pages clockwise. Split starts a new file at each listed page and writes output-1.pdf, output-2.pdf and so on. Compression is lossy.",
-        "inputSchema": [
-            "type": "object", "required": ["operation", "inputs", "output"], "additionalProperties": false,
-            "properties": [
-                "operation": ["type": "string", "enum": Operation.Kind.allCases.map(\.rawValue)],
-                "inputs": ["type": "array", "items": ["type": "string"], "minItems": 1],
-                "output": ["type": "string"],
-                "pages": ["type": "array", "items": ["type": "integer", "minimum": 1], "uniqueItems": true]
-            ] as JSON
-        ] as JSON
-    ]
-
     static func serve(_ path: String) throws {
         let directory = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
         guard !path.isEmpty, try directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
@@ -135,64 +115,41 @@ enum LocalServer {
         }
         while let line = readLine() {
             try autoreleasepool {
-                guard let reply = respond(line, directory: directory) else { return }
-                var bytes = try JSONSerialization.data(withJSONObject: reply)
+                guard var bytes = try respond(line, directory: directory) else { return }
                 bytes.append(10)
-                FileHandle.standardOutput.write(bytes)
+                FileHandle.standardOutput.write(Data(bytes))
             }
         }
     }
 
-    static func respond(_ line: String, directory: URL) -> JSON? {
-        var reply: JSON = ["jsonrpc": "2.0", "id": NSNull()]
-        func failure(_ code: Int, _ message: String) -> JSON {
-            reply["error"] = ["code": code, "message": message] as JSON
-            return reply
-        }
-        guard let value = try? JSONSerialization.jsonObject(with: Data(line.utf8)) else {
-            return failure(-32700, "Parse error")
-        }
-        guard let request = value as? JSON, request["jsonrpc"] as? String == "2.0",
-              let method = request["method"] as? String else { return failure(-32600, "Invalid request") }
-        guard let id = request["id"] else { return nil }
-        guard id is String || id is Int else { return failure(-32600, "Invalid id") }
-        reply["id"] = id
-        let params = request["params"] as? JSON
-        switch method {
-        case "initialize":
-            let version = params?["protocolVersion"] as? String ?? ""
-            let supported = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
-            reply["result"] = ["protocolVersion": supported.contains(version) ? version : supported.last!,
-                               "capabilities": ["tools": JSON()],
-                               "serverInfo": ["name": "weaver", "version": "0.1.0"]] as JSON
-        case "ping": reply["result"] = JSON()
-        case "tools/list": reply["result"] = ["tools": [tool]]
-        case "tools/call":
-            guard params?["name"] as? String == "weaver_pdf", let args = params?["arguments"] as? JSON,
-                  Set(args.keys).isSubset(of: ["operation","inputs","output","pages"]),
-                  let data = try? JSONSerialization.data(withJSONObject: args),
-                  let operation = try? JSONDecoder().decode(Operation.self, from: data) else {
-                return failure(-32602, "Invalid tool or arguments")
-            }
+    // Nil for a notification.
+    static func respond(_ line: String, directory: URL) throws -> [UInt8]? {
+        let request = Array(line.utf8)
+        var reply = try blood(request.count) { weaver_mcp(request, request.count, $0, $1) }
+        if reply.first == UInt8(ascii: ">") {
+            let operation = try JSONDecoder().decode(Operation.self, from: Data(reply.dropFirst()))
+            let text: [UInt8]
+            var failed = false
             do {
-                let output = try operation.run(directory: directory)
-                reply["result"] = ["content": [["type": "text", "text": output]]]
+                text = Array(try operation.run(directory: directory).utf8)
             } catch {
-                reply["result"] = ["isError": true, "content": [["type": "text", "text": error.localizedDescription]]] as JSON
+                text = Array(error.localizedDescription.utf8)
+                failed = true
             }
-        default: return failure(-32601, "Method not found")
+            reply = try blood(request.count + text.count) {
+                weaver_mcp_done(request, request.count, text, text.count, failed, $0, $1)
+            }
         }
-        return reply
+        return reply.isEmpty ? nil : reply
     }
 }
 
 func runAutomation(_ arguments: [String]) -> Never {
     do {
-        if arguments.first == "--mcp" {
-            guard arguments.count == 2 else { throw UsageError(Operation.usage) }
-            try LocalServer.serve(arguments[1])
+        if let operation = try parse(arguments) {
+            print(try operation.run())
         } else {
-            print(try Operation(Array(arguments.dropFirst())).run())
+            try LocalServer.serve(arguments[1])
         }
         exit(0)
     } catch {
