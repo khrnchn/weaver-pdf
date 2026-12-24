@@ -48,3 +48,40 @@ test "keep the last page and wrap rotation without changing identity" {
     assert edit(mut pages, 0, 0) == 0
     assert pages[0] == 8
 }
+
+// Fill a newly appended slice with stable page identities across source PDFs.
+@export("weaver_append")
+pub fn append(mut entries: [u64], first: u64) -> i32 {
+    if entries.len() == 0 { return -1 }
+    for i in 0..entries.len() {
+        entries[i] = (first + i) * 4
+    }
+    0
+}
+
+// Extraction keeps visual order and each page's accumulated rotation.
+@export("weaver_extract")
+pub fn extract(pages: [u64], rows: [u64], mut output: [u64]) -> i32 {
+    if rows.len() == 0 || rows.len() != output.len() { return -1 }
+    for i in 0..rows.len() {
+        if rows[i] >= pages.len() { return -1 }
+        if i > 0 && rows[i] <= rows[i - 1] { return -1 }
+    }
+    for i in 0..rows.len() {
+        output[i] = pages[rows[i]]
+    }
+    0
+}
+
+test "append and extract ordered rotated pages" {
+    let pages: Vec<u64> = [5, 0, 8]
+    let rows: Vec<u64> = [0, 2]
+    let output: Vec<u64> = [0, 0]
+    assert append(mut output, 3) == 0
+    assert output[0] == 12 && output[1] == 16
+    assert extract(pages, rows, mut output) == 0
+    assert output[0] == 5 && output[1] == 8
+    let invalid: Vec<u64> = [2, 3]
+    assert extract(pages, invalid, mut output) == -1
+    assert output[0] == 5 && output[1] == 8
+}
