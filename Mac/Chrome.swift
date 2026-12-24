@@ -8,11 +8,13 @@ extension NSColor {
                            blue: CGFloat(hex & 255) / 255, alpha: 1)
         }
     }
-    static let paper = adaptive(0xFCFCFD, 0x202124)
-    static let canvas = adaptive(0xE9EAEE, 0x141518)
-    static let sidebar = adaptive(0xF5F6F8, 0x1C1D21)
-    static let ink = adaptive(0x5650C9, 0xB3ACFF)
-    static let muted = adaptive(0x595D68, 0xB1B4BF)
+    static let paper = adaptive(0xFCFDFD, 0x161D25)
+    static let canvas = adaptive(0xE3EAEC, 0x0C1117)
+    static let sidebar = adaptive(0xF3F7F8, 0x121920)
+    static let ink = adaptive(0x0B6B7A, 0x5FDDE0)
+    // Filled buttons carry white text, so this stays dark in both appearances.
+    static let shell = adaptive(0x0B6B7A, 0x0F7787)
+    static let muted = adaptive(0x51606A, 0xA6B5BE)
 }
 
 class Surface: NSView {
@@ -32,44 +34,47 @@ class Surface: NSView {
     }
 }
 
-// A small stack of offset pages with a woven W, drawn at the display's scale.
+// An insect mask on a midnight tile: crest, slit eyes, mandibles and antennae.
 final class Mark: NSView {
-    // Keep the brand colors separate from the editor's selection and focus colors.
-    private let carapace = NSColor(srgbRed: 0.035, green: 0.20, blue: 0.25, alpha: 1)
-    private let teal = NSColor(srgbRed: 0.06, green: 0.65, blue: 0.66, alpha: 1)
-    private let vermilion = NSColor(srgbRed: 0.96, green: 0.31, blue: 0.20, alpha: 1)
-    private let cyan = NSColor(srgbRed: 0.38, green: 0.95, blue: 0.91, alpha: 1)
-
     override func draw(_ dirtyRect: NSRect) {
-        for (i, color) in [(-1, teal), (1, vermilion), (0, carapace)] {
+        func color(_ hex: Int) -> NSColor {
+            NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let scale = NSAffineTransform()
+        scale.scale(by: bounds.width / 100)
+        scale.concat()
+
+        let tile = NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: 100, height: 100), xRadius: 23, yRadius: 23)
+        NSGradient(starting: color(0x17405C), ending: color(0x081521))!.draw(in: tile, angle: -90)
+
+        // Each half is drawn once and mirrored.
+        for side in [CGFloat(1), -1] {
             NSGraphicsContext.saveGraphicsState()
-            let transform = NSAffineTransform()
-            transform.translateX(by: 60 + CGFloat(i) * 13, yBy: i == 0 ? 50 : 46)
-            transform.rotate(byDegrees: CGFloat(-i) * 13)
-            transform.concat()
-            let page = NSBezierPath(roundedRect: NSRect(x: -29, y: -37, width: 58, height: 74), xRadius: 7, yRadius: 7)
-            let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.14)
-            shadow.shadowBlurRadius = 6
-            shadow.shadowOffset = NSSize(width: 0, height: -3)
-            shadow.set()
-            color.setFill()
-            page.fill()
-            NSShadow().set()
-            cyan.withAlphaComponent(i == 0 ? 0.36 : 0).setStroke()
-            page.stroke()
-            if i == 0 {
-                let ribbon = NSBezierPath()
-                ribbon.move(to: NSPoint(x: -17, y: 11))
-                for (x, y) in [(-9, -11), (0, 8), (9, -11), (17, 11)] {
-                    ribbon.line(to: NSPoint(x: x, y: y))
+            let half = NSAffineTransform()
+            half.translateX(by: 50, yBy: 0)
+            half.scaleX(by: side, yBy: 1)
+            half.concat()
+
+            // Points are (x, y) corners, or (x, y, cx, cy) for a curve bending toward (cx, cy).
+            func plate(_ points: [[CGFloat]], _ top: Int, _ bottom: Int) {
+                let path = NSBezierPath()
+                path.move(to: NSPoint(x: points[0][0], y: points[0][1]))
+                for p in points.dropFirst() {
+                    let end = NSPoint(x: p[0], y: p[1])
+                    if p.count == 2 { path.line(to: end) } else { path.curve(to: end, controlPoint: NSPoint(x: p[2], y: p[3])) }
                 }
-                ribbon.lineJoinStyle = .round
-                ribbon.lineCapStyle = .round
-                ribbon.lineWidth = 5
-                cyan.setStroke()
-                ribbon.stroke()
+                path.close()
+                NSGradient(starting: color(top), ending: color(bottom))!.draw(in: path, angle: -90)
             }
+            // Antenna, cheek, mandible, fang, crest, eye.
+            plate([[3, 72], [37, 84, 14, 102], [8, 70, 18, 93]], 0xFF6A55, 0xD92F3A)
+            plate([[11, 69], [40, 70, 27, 66], [29, 41, 36, 54], [15, 33], [7, 43]], 0x27AEBB, 0x0D6A80)
+            plate([[30, 37], [6, 9, 32, 15], [17, 30, 19, 20]], 0x8DF5EC, 0x25BFC6)
+            plate([[1.5, 27], [10, 31], [3, 15, 9, 22]], 0xFF6A55, 0xD92F3A)
+            plate([[0, 84], [8, 70], [9, 53], [4, 36], [0, 31]], 0xA6FBF2, 0x2CC3CA)
+            plate([[13, 46], [30, 58, 20, 55], [13, 46, 27, 47]], 0xFFD45E, 0xFFA928)
             NSGraphicsContext.restoreGraphicsState()
         }
     }
@@ -192,6 +197,8 @@ extension Reader {
         root.reader = self
         root.registerForDraggedTypes([.fileURL])
         window.contentView = root
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = .paper
         view.reader = self
         view.backgroundColor = .canvas
         view.displayMode = .singlePageContinuous
@@ -212,8 +219,8 @@ extension Reader {
         welcome.orientation = .vertical
         welcome.spacing = 9
         let mark = Mark()
-        mark.widthAnchor.constraint(equalToConstant: 120).isActive = true
-        mark.heightAnchor.constraint(equalToConstant: 100).isActive = true
+        mark.widthAnchor.constraint(equalToConstant: 104).isActive = true
+        mark.heightAnchor.constraint(equalToConstant: 104).isActive = true
         let title = NSTextField(labelWithString: "Weaver PDF")
         title.font = .systemFont(ofSize: 28, weight: .semibold)
         let detail = NSTextField(labelWithString: "Drop a PDF here to start editing.")
@@ -221,7 +228,7 @@ extension Reader {
         detail.font = .systemFont(ofSize: 14)
         let start = NSButton(title: "Open PDF…", target: self, action: #selector(choose))
         start.controlSize = .large
-        start.bezelColor = .ink
+        start.bezelColor = .shell
         start.keyEquivalent = "\r"
         start.widthAnchor.constraint(equalToConstant: 146).isActive = true
         let hint = NSTextField(labelWithString: "⌘O  ·  Files stay on your Mac")
@@ -229,7 +236,7 @@ extension Reader {
         hint.textColor = .muted
         for item in [mark, title, detail, start, hint] { welcome.addArrangedSubview(item) }
         welcome.setCustomSpacing(22, after: detail)
-        welcome.setCustomSpacing(12, after: mark)
+        welcome.setCustomSpacing(18, after: mark)
 
         @discardableResult
         func icon(_ title: String, _ symbol: String, _ action: Selector, in row: NSView) -> NSButton {
@@ -277,7 +284,7 @@ extension Reader {
         icon("Find (⌘F)", "magnifyingglass", #selector(find), in: header)
         export.target = self
         export.action = #selector(exportCopy)
-        export.bezelColor = .ink
+        export.bezelColor = .shell
         export.toolTip = "Export a copy (⌘S)"
         header.addSubview(export)
 
@@ -317,6 +324,7 @@ extension Reader {
         slider.target = self
         slider.action = #selector(slideZoom)
         slider.setAccessibilityLabel("Zoom")
+        slider.trackFillColor = .ink
         status.addSubview(slider)
         pageField.alignment = .center
         pageField.bezelStyle = .roundedBezel
@@ -514,8 +522,7 @@ extension Reader {
 
 // Reuse the welcome artwork for every Finder and Dock resolution.
 func buildIcon() throws {
-    let mark = Mark(frame: NSRect(x: 0, y: 0, width: 120, height: 100))
-    NSApp.appearance = NSAppearance(named: .aqua)
+    let mark = Mark(frame: NSRect(x: 0, y: 0, width: 106, height: 106))
     for size in [16, 32, 128, 256, 512] {
         for scale in [1, 2] {
             let pixels = size * scale
@@ -527,10 +534,7 @@ func buildIcon() throws {
             NSGraphicsContext.current = context
             let factor = CGFloat(pixels) / 128
             context.cgContext.scaleBy(x: factor, y: factor)
-            NSColor.paper.setFill()
-            NSBezierPath(roundedRect: NSRect(x: 11, y: 11, width: 106, height: 106), xRadius: 24, yRadius: 24).fill()
-            context.cgContext.translateBy(x: 10, y: 19)
-            context.cgContext.scaleBy(x: 0.9, y: 0.9)
+            context.cgContext.translateBy(x: 11, y: 11)
             mark.draw(mark.bounds)
             NSGraphicsContext.restoreGraphicsState()
             let suffix = scale == 2 ? "@2x" : ""

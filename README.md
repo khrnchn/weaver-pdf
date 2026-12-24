@@ -1,4 +1,8 @@
-# Weaver PDF
+<p align="center">
+  <img src="docs/logo.png" width="128" height="128" alt="Weaver PDF logo, a teal insect mask with amber eyes and crimson antennae">
+</p>
+
+<h1 align="center">Weaver PDF</h1>
 
 Weaver is a native, offline PDF editor for Apple Silicon Macs. Search a document, rearrange its pages, combine files, add notes and export a new PDF. Your originals stay untouched.
 
@@ -91,4 +95,4 @@ Work on copies of simple documents. Rebuilding pages can lose document metadata,
 
 See [Contributing](CONTRIBUTING.md) for development, testing and commit conventions. Weaver's original code and artwork are available under the [MIT license](LICENSE).
 
-Blood is copyright © 2026 Anomaly and distributed under MIT. Its license and third-party notices are copied into the built app. The compiler and Apple system frameworks are separate dependencies. The original page-stack logo takes its color inspiration from Valve’s Dota 2 hero Weaver. No Valve artwork is included. This project is independent of Valve.
+Blood is copyright © 2026 Anomaly and distributed under MIT. Its license and third-party notices are copied into the built app. The compiler and Apple system frameworks are separate dependencies. The original insect-mask logo and the app’s teal, midnight and crimson palette are inspired by Valve’s Dota 2 hero Weaver. No Valve artwork is included. This project is independent of Valve.
