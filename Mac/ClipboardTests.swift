@@ -3,7 +3,7 @@ import PDFKit
 extension Reader {
     func clipboardTest() {
         clipboard = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
-        defer { clipboard.releaseGlobally(); clipboard = .general; copied = nil }
+        defer { clipboard.releaseGlobally(); clipboard = .general; Reader.copied = nil }
         window.setContentSize(NSSize(width: 1040, height: 760))
         load(samplePDF(["One", "Two", "Three"]), URL(fileURLWithPath: "Sign.pdf"))
         rail.select(IndexSet(integer: 2))

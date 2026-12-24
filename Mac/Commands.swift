@@ -19,6 +19,9 @@ extension Reader: NSMenuItemValidation {
         app.addItem(withTitle: "Quit Weaver", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = menu("File")
         add(file, "Open PDF…", #selector(choose), "o")
+        let recent = NSMenu()
+        recent.delegate = desk
+        file.addItem(withTitle: "Open Recent", action: nil, keyEquivalent: "").submenu = recent
         add(file, "Create PDF from Images…", #selector(importImages))
         add(file, "Append PDFs…", #selector(combine), "o", [.command, .shift])
         add(file, "Extract Selected Pages…", #selector(extract), "e", [.command, .shift])

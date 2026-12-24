@@ -100,7 +100,7 @@ final class Workspace: Surface {
             reader.addPicture(url, at: reader.view.convert(sender.draggingLocation, from: nil))
             return true
         }
-        return reader.open(url)
+        return desk.open(url, in: reader)
     }
     func dropped(_ sender: NSDraggingInfo) -> URL? {
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],

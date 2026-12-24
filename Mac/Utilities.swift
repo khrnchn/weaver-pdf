@@ -163,12 +163,13 @@ extension Reader {
         panel.prompt = "Create PDF"
         panel.allowedContentTypes = [.jpeg, .png, .heic, .tiff]
         panel.allowsMultipleSelection = true
-        guard panel.runModal() == .OK, let first = panel.urls.first, canDiscard() else { return }
+        guard panel.runModal() == .OK, let first = panel.urls.first else { return }
         do {
             let doc = try imagesToPDF(panel.urls)
-            load(doc, first.deletingPathExtension().appendingPathExtension("pdf"))
-            cleanRevision = UUID()
-            window.isDocumentEdited = true
+            let reader = desk.reader(for: self)
+            reader.load(doc, first.deletingPathExtension().appendingPathExtension("pdf"))
+            reader.cleanRevision = UUID()
+            reader.window.isDocumentEdited = true
         } catch { NSAlert(error: error).runModal() }
     }
 }

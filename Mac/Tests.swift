@@ -356,9 +356,29 @@ extension Reader {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }
         try! samplePDF(["From Finder"]).dataRepresentation()!.write(to: url)
-        application(NSApp, open: [url])
-        check(name == url.lastPathComponent, "Finder open was ignored")
-        print("PASS: multi-page move, drag source, standard menus and Finder open")
+        // A second document joins as a tab and leaves this one alone.
+        let before = name, pages = plan.pages, wasEdited = window.isDocumentEdited
+        check(desk.open(url) && desk.readers.count == 2, "a second document did not open")
+        settle(0.3)
+        let second = desk.readers[1]
+        check(second.name == url.lastPathComponent && second.plan.pages.count == 1 && name == before && plan.pages == pages
+              && window.isDocumentEdited == wasEdited, "opening a second document changed the first")
+        check(window.tabbedWindows?.count == 2, "the second document is not a tab")
+        check(second.root.bounds.contains(second.view.frame) && second.view.frame.height > 300, "a tab squeezes the page to \(second.view.frame)")
+        second.capture("tabs")
+        check(desk.open(url) && desk.readers.count == 2, "an open document was opened twice")
+        let turn = NSApp.mainMenu!.items.compactMap(\.submenu).flatMap(\.items).first { $0.action == #selector(rotate) }!
+        desk.aimMenus(at: second)
+        check(turn.target === second, "the menus act on another window")
+        second.rotate()
+        check(second.window.isDocumentEdited && second.draftFolder != draftFolder && plan.pages == pages, "an edit reached both documents")
+        second.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        second.window.close()
+        window.makeKeyAndOrderFront(nil)
+        desk.aimMenus(at: self)
+        settle(1.2)
+        check(desk.readers.count == 1 && turn.target === self, "a closed document stayed around")
+        print("PASS: multi-page move, drag source, standard menus, and several documents in tabs")
     }
 
     // Mouse input in page coordinates. PDFView pulls drags off the event queue itself, so queue them first.

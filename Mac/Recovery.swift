@@ -1,9 +1,9 @@
 import PDFKit
 
 // While a document has changes that were not exported, a copy with those changes is kept here.
-// Each running Weaver uses a folder named after its process, so a leftover folder means it did not quit normally.
+// Each window uses a folder named after its process and number, so a leftover folder means it did not quit normally.
 extension Reader {
-    var draftFolder: URL { recoveryFolder.appendingPathComponent(String(getpid())) }
+    var draftFolder: URL { recoveryFolder.appendingPathComponent("\(getpid()).\(number)") }
 
     func saveDraft() {
         // The copy has no password, so a document that needs one is never left on disk this way.
@@ -41,7 +41,7 @@ extension Reader {
         let files = FileManager.default
         func date(_ url: URL) -> Date { (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
         return ((try? files.contentsOfDirectory(at: recoveryFolder, includingPropertiesForKeys: nil)) ?? []).filter { folder in
-            guard let process = Int32(folder.lastPathComponent), process != getpid() else { return false }
+            guard let process = folder.lastPathComponent.split(separator: ".").first.flatMap({ Int32($0) }), process != getpid() else { return false }
             let app = NSRunningApplication(processIdentifier: process)
             return app == nil || app!.bundleIdentifier != Bundle.main.bundleIdentifier
         }.flatMap { (try? files.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
