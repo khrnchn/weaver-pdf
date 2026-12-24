@@ -83,7 +83,7 @@ fn rewrite(mut file: core.pdf.File, fields: [Field], text: [u8], singles: [u8], 
         if i == 0 || field.page != fields[i - 1].page {
             buttons = if field.page < pages.len() { buttons_on(file, pages[field.page]) } else { [] }
         }
-        let entry = button_at(buttons, field)
+        let entry = take_button(mut buttons, field)
         entries.push(entry)
         let parent = Option<u64>.None
         if entry is .Some(number) {
@@ -136,13 +136,14 @@ fn rewrite(mut file: core.pdf.File, fields: [Field], text: [u8], singles: [u8], 
                 if untouched is .Some(single) { twins = buttons_on(single, single.page) }
             }
         }
+        let twin = take_button(mut twins, field)
         let .Some(number) = entries[i] else { continue }
         let node = file.head(number)
         let own = on_state(file, node)
         let lone = lone_drawing(file, node)
         if lone is .Some(drawing) {
             let looks: Vec<core.pdf.Entry> = []
-            if untouched is .Some(single) && button_at(twins, field) is .Some(twin) {
+            if untouched is .Some(single) && twin is .Some(twin) {
                 if own is .None { own = on_state(single, single.head(twin)) }
                 for pair in single.pairs(drawings(single, single.head(twin))) {
                     if pair.value is .Ref(look) {
@@ -231,11 +232,20 @@ fn buttons_on(file: core.pdf.File, page: u64) -> Vec<Button> {
     result
 }
 
-fn button_at(buttons: [Button], field: Field) -> Option<u64> {
-    for button in buttons {
-        if (button.x - field.x).abs() < 0.5 && (button.y - field.y).abs() < 0.5 { return .Some(button.number) }
+// The object of the button closest to a field, which is then used up. Some forms put two buttons in one place.
+fn take_button(mut buttons: Vec<Button>, field: Field) -> Option<u64> {
+    let best = buttons.len()
+    let least = 0.5
+    for i in 0..buttons.len() {
+        let off = std.num.max((buttons[i].x - field.x).abs(), (buttons[i].y - field.y).abs())
+        if off < least {
+            best = i
+            least = off
+        }
     }
-    .None
+    if best == buttons.len() { return .None }
+    buttons[best].x = std.f64.INFINITY
+    .Some(buttons[best].number)
 }
 
 // For copied pages PDFKit lists duplicates of the widgets in the field tree, puts group flags on the buttons and
@@ -435,6 +445,19 @@ test "a state whose name is not text keeps its bytes for the whole group" {
     assert file.is_name(file.get(file.head(5), "V"), name)
     let looks = drawings(file, file.head(7))
     assert file.pairs(looks).len() == 2 && file.get(looks, name) is .Ref(8)
+}
+
+test "two buttons in one place keep their own states" {
+    let widget = "<</FT/Btn/T(A)/Rect[0 0 9 9]>>"
+    for off in ["0", "0.2"] {
+        let file = core.pdf.parse(core.pdf.sample(["<</Pages 2 0 R>>", "<</Kids[3 0 R]>>", "<</Type/Page/Annots[4 0 R 5 0 R]>>", widget.clone(),
+            "<</FT/Btn/T(B)/Rect[${off} 0 9 9]>>"], "<</Root 1 0 R>>"))?
+        let sizes: Vec<u64> = [0]
+        let field = Field { page: 0, x: 0.0, y: 0.0, name: 1, state: 3, filled: false, required: false }
+        let x = if off == "0" { 0.0 } else { 0.2 }
+        assert rewrite(mut file, [field, Field { x, filled: true, ..field }], "AYesBYes", "", mut sizes, false)?
+        assert file.is_name(file.get(file.head(4), "AS"), "Off") && file.is_name(file.get(file.head(5), "AS"), "Yes")
+    }
 }
 
 test "a group with buttons on two pages keeps its value" {
