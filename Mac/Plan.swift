@@ -6,6 +6,8 @@ struct Plan {
     var pages: [UInt64]
     var selection = 0
     var marks = [UInt64: [Markup]]()
+    // Changes to annotations already in a source page, by position. A null rect deletes one.
+    var edits = [UInt64: [Int: CGRect]]()
     var revision = UUID()
     var additions = [PDFDocument]()
     private var sourceCount: Int
@@ -42,6 +44,27 @@ struct Plan {
         return result
     }
 
+    mutating func move(_ selected: IndexSet, to gap: Int) -> Bool {
+        guard gap >= 0 else { return false }
+        let rows = selected.map { UInt64($0) }
+        var moved = pages
+        let first = moved.withUnsafeMutableBufferPointer {
+            weaver_move(pages, pages.count, rows, rows.count, UInt64(gap), $0.baseAddress, $0.count)
+        }
+        guard blood_last_trap_code() == 0, first >= 0, moved != pages else { return false }
+        pages = moved
+        selection = Int(first)
+        return true
+    }
+
+    // Each start opens a new part. The first part always begins at the first page.
+    func split(before starts: IndexSet) -> [Plan]? {
+        guard let first = starts.first, let last = starts.last, first > 0, last < pages.count else { return nil }
+        let edges = [0] + starts + [pages.count]
+        let parts = zip(edges, edges.dropFirst()).compactMap { extracting(IndexSet(integersIn: $0..<$1)) }
+        return parts.count == edges.count - 1 ? parts : nil
+    }
+
     mutating func apply(_ edit: Edit, at index: Int) -> Bool {
         guard pages.indices.contains(index) else { return false }
         var copy = pages
@@ -56,18 +79,31 @@ struct Plan {
         return true
     }
 
+    func sourcePage(_ row: Int, in source: PDFDocument) -> PDFPage? {
+        var offset = Int(pages[row] / 4)
+        for document in [source] + additions {
+            if offset < document.pageCount { return document.page(at: offset) }
+            offset -= document.pageCount
+        }
+        return nil
+    }
+
     func render(_ source: PDFDocument) -> PDFDocument? {
         let output = PDFDocument()
-        let documents = [source] + additions
-        for entry in pages {
-            var offset = Int(entry / 4)
-            guard let document = documents.first(where: { doc in
-                if offset < doc.pageCount { return true }
-                offset -= doc.pageCount
-                return false
-            }), let page = document.page(at: offset)?.copy() as? PDFPage else { return nil }
+        for (row, entry) in pages.enumerated() {
+            // Load the original's annotations before copying. Until then a copy shares their storage,
+            // and marks added to the copy would leak into the original.
+            guard let original = sourcePage(row, in: source) else { return nil }
+            _ = original.annotations.count
+            guard let page = original.copy() as? PDFPage else { return nil }
             output.insert(page, at: output.pageCount)
             if entry % 4 != 0 { page.rotation = (page.rotation + Int(entry % 4) * 90) % 360 }
+            let originals = page.annotations
+            for (i, rect) in edits[entry / 4] ?? [:] where originals.indices.contains(i) {
+                if !rect.isNull { originals[i].bounds = rect; continue }
+                if let popup = originals[i].popup { page.removeAnnotation(popup) }
+                page.removeAnnotation(originals[i])
+            }
             for mark in marks[entry / 4] ?? [] { page.addAnnotation(mark.annotation()) }
         }
         return output

@@ -88,6 +88,32 @@ struct PDFOutput {
     }
 }
 
+// Verify every part before writing, and leave nothing behind if a later write fails.
+func writeParts(_ parts: [Plan], of source: PDFDocument, to url: URL) throws -> String {
+    let base = url.deletingPathExtension()
+    let targets = parts.indices.map {
+        base.deletingLastPathComponent().appendingPathComponent("\(base.lastPathComponent)-\($0 + 1).pdf")
+    }
+    guard !targets.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
+        throw FileProblem.invalidOutput
+    }
+    let outputs = try parts.map { part in
+        guard let doc = part.render(source) else { throw FileProblem.verification }
+        return try PDFOutput(doc)
+    }
+    var written = [URL]()
+    do {
+        for (output, target) in zip(outputs, targets) {
+            try output.write(to: target)
+            written.append(target)
+        }
+    } catch {
+        for target in written { try? FileManager.default.removeItem(at: target) }
+        throw error
+    }
+    return zip(targets, outputs).map { "\($0.lastPathComponent) · \($1.summary)" }.joined(separator: "\n")
+}
+
 extension Reader {
     @objc func importImages() {
         let panel = NSOpenPanel()
@@ -105,6 +131,7 @@ extension Reader {
     }
 
     @objc func compressCopy() {
+        view.finishEditing()
         guard let doc = view.document else { return }
         _ = save(doc, suffix: "Compressed", compress: true)
     }

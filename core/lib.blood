@@ -73,6 +73,34 @@ pub fn extract(pages: [u64], rows: [u64], mut output: [u64]) -> i32 {
     0
 }
 
+// Move ascending rows into the gap before index `gap`, keeping their relative order.
+// Return the first moved row's new index, or -1 without writing for invalid rows.
+@export("weaver_move")
+pub fn relocate(pages: [u64], rows: [u64], gap: u64, mut output: [u64]) -> i64 {
+    let n = pages.len()
+    if rows.len() == 0 || gap > n || output.len() != n { return -1 }
+    let before: u64 = 0
+    for i in 0..rows.len() {
+        if rows[i] >= n { return -1 }
+        if i > 0 && rows[i] <= rows[i - 1] { return -1 }
+        if rows[i] < gap { before = before + 1 }
+    }
+    let first = gap - before
+    let next: u64 = 0
+    let taken: u64 = 0
+    for i in 0..n {
+        if taken < rows.len() && rows[taken] == i {
+            output[first + taken] = pages[i]
+            taken = taken + 1
+        } else {
+            if next == first { next = first + rows.len() }
+            output[next] = pages[i]
+            next = next + 1
+        }
+    }
+    first.to_i64()
+}
+
 test "append and extract ordered rotated pages" {
     let pages: Vec<u64> = [5, 0, 8]
     let rows: Vec<u64> = [0, 2]
@@ -84,4 +112,21 @@ test "append and extract ordered rotated pages" {
     let invalid: Vec<u64> = [2, 3]
     assert extract(pages, invalid, mut output) == -1
     assert output[0] == 5 && output[1] == 8
+}
+
+test "move selected pages into a gap and reject invalid moves" {
+    let pages: Vec<u64> = [0, 5, 8, 12]
+    let output: Vec<u64> = [0, 0, 0, 0]
+    let split: Vec<u64> = [0, 2]
+    assert relocate(pages, split, 4, mut output) == 2
+    assert output[0] == 5 && output[1] == 12 && output[2] == 0 && output[3] == 8
+    let last: Vec<u64> = [3]
+    assert relocate(pages, last, 0, mut output) == 0
+    assert output[0] == 12 && output[1] == 0 && output[2] == 5 && output[3] == 8
+    let repeated: Vec<u64> = [1, 1]
+    assert relocate(pages, repeated, 0, mut output) == -1
+    let outside: Vec<u64> = [4]
+    assert relocate(pages, outside, 0, mut output) == -1
+    assert relocate(pages, last, 5, mut output) == -1
+    assert output[0] == 12
 }

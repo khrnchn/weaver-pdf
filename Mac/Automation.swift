@@ -8,7 +8,7 @@ struct UsageError: LocalizedError {
 }
 
 struct Operation: Decodable {
-    enum Kind: String, Decodable, CaseIterable { case combine, extract, rotate, compress, images }
+    enum Kind: String, Decodable, CaseIterable { case combine, extract, split, rotate, compress, images }
     let operation: Kind
     let inputs: [String]
     let output: String
@@ -17,6 +17,7 @@ struct Operation: Decodable {
     static let usage = """
     Weaver --cli combine --output new.pdf a.pdf b.pdf [...]
     Weaver --cli extract|rotate --output new.pdf --pages 1,3 input.pdf
+    Weaver --cli split --output part.pdf --pages 3,5 input.pdf
     Weaver --cli compress --output new.pdf input.pdf
     Weaver --cli images --output new.pdf a.png [b.jpg ...]
     Weaver --mcp DIRECTORY
@@ -69,13 +70,13 @@ struct Operation: Decodable {
                 throw FileProblem.unreadable(url.lastPathComponent)
             }
         }
-        if operation != .extract && operation != .rotate && pages != nil { throw UsageError("Unexpected page list.") }
+        if ![.extract, .rotate, .split].contains(operation) && pages != nil { throw UsageError("Unexpected page list.") }
         if operation != .combine && operation != .images && urls.count != 1 { throw UsageError("Expected one input.") }
         let doc: PDFDocument
         switch operation {
         case .images: doc = try imagesToPDF(urls)
         case .compress: doc = try read(first)
-        case .extract, .rotate, .combine:
+        case .extract, .rotate, .split, .combine:
             let source = try read(first)
             var plan = Plan(count: source.pageCount)
             if operation == .combine {
@@ -87,6 +88,12 @@ struct Operation: Decodable {
                 guard let pages, !pages.isEmpty, pages.allSatisfy({ $0 > 0 && $0 <= source.pageCount }),
                       Set(pages).count == pages.count else { throw UsageError("Choose distinct page numbers in range.") }
                 let rows = IndexSet(pages.map { $0 - 1 })
+                if operation == .split {
+                    guard let parts = plan.split(before: rows) else {
+                        throw UsageError("Choose starting pages after page 1.")
+                    }
+                    return try writeParts(parts, of: source, to: destination)
+                }
                 if operation == .extract {
                     guard let subset = plan.extracting(rows) else { throw FileProblem.verification }
                     plan = subset
@@ -109,7 +116,7 @@ enum LocalServer {
     typealias JSON = [String: Any]
     static let tool: JSON = [
         "name": "weaver_pdf",
-        "description": "Create a new PDF in the chosen directory. Plain filenames only. Pages are one-based, extracted in document order. Rotate turns selected pages clockwise. Compression is lossy.",
+        "description": "Create a new PDF in the chosen directory. Plain filenames only. Pages are one-based, extracted in document order. Rotate turns selected pages clockwise. Split starts a new file at each listed page and writes output-1.pdf, output-2.pdf and so on. Compression is lossy.",
         "inputSchema": [
             "type": "object", "required": ["operation", "inputs", "output"], "additionalProperties": false,
             "properties": [
