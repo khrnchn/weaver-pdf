@@ -1,0 +1,14 @@
+.tools/
+.build/
+.DS_Store
+/HANDOFF.md
+/core/AGENTS.md
+.env
+.env.*
+*.pdf
+*.dmg
+*.app/
+*.pem
+*.p12
+*.key
+*.mobileprovision

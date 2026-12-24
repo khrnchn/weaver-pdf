@@ -1,0 +1,50 @@
+namespace core
+
+// Each entry packs the original page index and two bits of clockwise rotation.
+// Return the new selection, or -1 without mutating for unavailable actions.
+@export("weaver_edit")
+pub fn edit(mut pages: [u64], index: u64, action: i32) -> i64 {
+    let n = pages.len()
+    if index >= n { return -1 }
+    let value = pages[index]
+    if action == 0 {
+        pages[index] = value - value % 4 + (value % 4 + 1) % 4
+        return index.to_i64()
+    }
+    if action == 2 {
+        if n == 1 { return -1 }
+        for j in index..(n - 1) {
+            pages[j] = pages[j + 1]
+        }
+        if index == n - 1 { return (index - 1).to_i64() }
+        return index.to_i64()
+    }
+    let target = if action == -1 && index > 0 {
+        index - 1
+    } else if action == 1 && index + 1 < n {
+        index + 1
+    } else { return -1 }
+    pages[index] = pages[target]
+    pages[target] = value
+    target.to_i64()
+}
+
+test "move rotate delete and reject invalid moves" {
+    let pages: Vec<u64> = [0, 4, 8]
+    assert edit(mut pages, 0, -1) == -1
+    assert edit(mut pages, 1, 1) == 2
+    assert pages[2] == 4
+    assert edit(mut pages, 1, 0) == 1
+    assert pages[1] == 9
+    assert edit(mut pages, 0, 2) == 0
+    assert pages[0] == 9 && pages[1] == 4
+}
+
+test "keep the last page and wrap rotation without changing identity" {
+    let pages: Vec<u64> = [11]
+    assert edit(mut pages, 0, 2) == -1
+    assert edit(mut pages, 1, 0) == -1
+    assert edit(mut pages, 0, 1) == -1
+    assert edit(mut pages, 0, 0) == 0
+    assert pages[0] == 8
+}
