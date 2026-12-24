@@ -417,112 +417,72 @@ extension Reader {
                                    width: fit.width, height: fit.height).integral
             return
         }
-        header.frame = NSRect(x: 0, y: 0, width: w, height: 40)
-        ribbon.frame = NSRect(x: 0, y: 40, width: w, height: 58)
-        findBar.frame = NSRect(x: 0, y: 98, width: w, height: 40)
-        status.frame = NSRect(x: 0, y: h - 30, width: w, height: 30)
-        let y: CGFloat = finding ? 138 : 98
-        let side: CGFloat = showRail ? (w < 760 ? 124 : 148) : 0
-        railBox.frame = NSRect(x: 0, y: y, width: max(124, side), height: max(0, h - y - 30))
-        rail.frame = railBox.bounds.insetBy(dx: 1, dy: 0)
-        let page = NSRect(x: side, y: y, width: w - side, height: max(0, h - y - 30))
-        if view.frame != page {
-            view.frame = page
-            applyFit()
-        }
 
-        func place(_ action: Selector, _ x: CGFloat, _ top: CGFloat, _ width: CGFloat = 30, _ height: CGFloat = 30) {
-            buttons[action]!.frame = NSRect(x: x, y: top, width: width, height: height)
-        }
-        place(#selector(toggleRail), 8, 5)
-        place(#selector(choose), 40, 5)
-        var x: CGFloat = 82
-        for button in tabs {
-            let width = ceil(button.intrinsicContentSize.width) + 18
-            button.frame = NSRect(x: x, y: 6, width: width, height: 28)
-            x += width + 2
-        }
-        place(#selector(undo), w - 194, 5)
-        place(#selector(redo), w - 162, 5)
-        place(#selector(find), w - 130, 5)
-        export.frame = NSRect(x: w - 92, y: 5, width: 82, height: 30)
+        let more = buttons[#selector(more)]!
+        func buttonViews(_ actions: Selector...) -> [NSView] { actions.map { buttons[$0]! } }
+        // In the order weaver_arrange lists them, after the page.
+        let parts = [header, ribbon, findBar, status, railBox, rail]
+            + buttonViews(#selector(toggleRail), #selector(choose), #selector(undo), #selector(redo), #selector(find)) + [export, more]
+            + buttonViews(#selector(previousPage)) + [pageField, total]
+            + buttonViews(#selector(nextPage), #selector(fitWidth), #selector(fit), #selector(smaller)) + [slider]
+            + buttonViews(#selector(larger), #selector(zoomMenu)) + [search, resultLabel]
+            + buttonViews(#selector(previousMatch), #selector(nextMatch), #selector(closeFind)) + tabs
+        let tabWidths = tabs.map { Double($0.intrinsicContentSize.width) }
+        let toolWidths = tab.tools.map { action in action.map { Double(buttons[$0]!.intrinsicContentSize.width) } ?? 0 }
+        var frames = Array(repeating: core_Cell(), count: 1 + parts.count + toolWidths.count)
+        let result = weaver_arrange(w, h, finding, showRail, total.fittingSize.width, tabWidths, tabWidths.count,
+                                    toolWidths, toolWidths.count, &frames, frames.count)
+        guard result == 0, blood_last_trap_code() == 0 else { return }
+        let page = NSRect(frames[0])
+        for (part, frame) in zip(parts, frames.dropFirst()) { part.frame = NSRect(frame) }
+        slider.isHidden = slider.frame.width == 0
 
         // Tools that do not fit move into More, in order.
         for item in ribbon.subviews { item.isHidden = true }
         overflow = []
-        let widths: [Double] = tab.tools.map { action in action.map { max(54, ceil(buttons[$0]!.intrinsicContentSize.width) + 10) } ?? 0 }
-        var places = Array(repeating: -1.0, count: widths.count)
-        let status = places.withUnsafeMutableBufferPointer { weaver_ribbon(widths, widths.count, w, $0.baseAddress, $0.count) }
-        if status != 0 || blood_last_trap_code() != 0 { places = places.map { _ in -1 } }
-        ribbon.dividers = zip(tab.tools, places).compactMap { $0 == nil && $1 >= 0 ? $1 : nil }
-        for (i, action) in tab.tools.enumerated() {
-            guard let action else { continue }
-            if places[i] < 0 { overflow.append(action); continue }
-            buttons[action]!.isHidden = false
-            place(action, places[i], 5, widths[i], 48)
+        var dividers = [CGFloat]()
+        for (action, frame) in zip(tab.tools, frames.dropFirst(1 + parts.count)) {
+            if let action {
+                buttons[action]!.isHidden = frame.width == 0
+                if frame.width == 0 { overflow.append(action) } else { buttons[action]!.frame = NSRect(frame) }
+            } else if frame.width > 0 { dividers.append(frame.x) }
         }
-        buttons[#selector(more)]!.isHidden = overflow.isEmpty
-        place(#selector(more), w - 62, 5, 54, 48)
+        ribbon.dividers = dividers
+        more.isHidden = overflow.isEmpty
 
-        place(#selector(previousPage), 8, 3, 24, 24)
-        pageField.frame = NSRect(x: 36, y: 5, width: 46, height: 20)
-        total.frame = NSRect(x: 87, y: 7, width: min(59, ceil(total.fittingSize.width)), height: 17)
-        place(#selector(nextPage), total.frame.maxX + 6, 3, 24, 24)
-        place(#selector(zoomMenu), w - 66, 3, 58, 24)
-        place(#selector(larger), w - 94, 3, 24, 24)
-        slider.isHidden = w < 640
-        slider.frame = NSRect(x: w - 218, y: 5, width: 120, height: 20)
-        let left = slider.isHidden ? w - 122 : w - 246
-        place(#selector(smaller), left, 3, 24, 24)
-        place(#selector(fit), left - 34, 3, 24, 24)
-        place(#selector(fitWidth), left - 62, 3, 24, 24)
-
-        x = max(12, w - 510)
-        search.frame = NSRect(x: x, y: 6, width: w - x - 229, height: 27)
-        resultLabel.frame = NSRect(x: w - 219, y: 12, width: 104, height: 17)
-        place(#selector(previousMatch), w - 110, 5)
-        place(#selector(nextMatch), w - 78, 5)
-        place(#selector(closeFind), w - 40, 5)
+        if view.frame != page {
+            view.frame = page
+            applyFit()
+        }
         arrangeStyleBar(over: page)
     }
 
     func arrangeStyleBar(over page: NSRect) {
         let mark = styled
-        let working = view.editingMark != nil || view.picked != nil
-        styleBar.isHidden = tool == .select && !working
-        guard !styleBar.isHidden else { return }
+        let reason = mark.flatMap { coverReasons[$0.id] }
+        var caption: Int32 = 0
+        let shown = weaver_style(core_state_Styled(
+            selecting: tool == .select, retyping: tool == .edit, editing: view.editingMark != nil, picked: view.picked != nil,
+            replacing: view.replacing, marked: mark != nil, filled: mark?.fill != nil, explained: reason != nil,
+            worded: mark == nil && view.picked.flatMap(view.annotation)?.contents?.isEmpty == false,
+            kind: UInt64(mark.map { Markup.Kind.allCases.firstIndex(of: $0.kind)! } ?? 0), page: page.width), &caption)
+        styleBar.isHidden = shown == 0
+        guard shown != 0 else { return }
         // This runs during layout. Setting label text schedules another layout, so only set changes.
-        let covers = working && mark?.kind == .text && mark?.fill != nil && !view.replacing
-        var caption = working ? (mark?.title ?? "Annotation") : tool.hint
-        if view.replacing { caption = "Replace page text" }
-        else if covers, page.width >= 740, let reason = mark.flatMap({ coverReasons[$0.id] }) { caption = "Covered only. " + reason }
-        if styleLabel.stringValue != caption { styleLabel.stringValue = caption }
-        styleLabel.isHidden = working && page.width < 440 && !covers
-        let styling = mark != nil && (!covers || page.width >= 520) && (working || tool != .edit) && (working || page.width >= 520)
-        for (i, swatch) in swatches.enumerated() {
-            swatch.isHidden = !styling
-            swatch.chosen = mark?.color == Self.palette[i]
-        }
-        let sized = styling && [.text, .pen, .box, .signature, .check].contains(mark!.kind)
+        let words = [tool.hint, mark?.title ?? "Annotation", "Replace page text", "Covered only. " + (reason ?? "")][Int(caption)]
+        if styleLabel.stringValue != words { styleLabel.stringValue = words }
+        for (i, swatch) in swatches.enumerated() { swatch.chosen = mark?.color == Self.palette[i] }
         let size = mark.map { String(format: "%g", (Double($0.size) * 10).rounded() / 10) } ?? ""
         if sizeLabel.stringValue != size { sizeLabel.stringValue = size }
-        sizeLabel.isHidden = !sized
-        buttons[#selector(smallerSize)]!.isHidden = !sized
-        buttons[#selector(largerSize)]!.isHidden = !sized
-        buttons[#selector(fontMenu)]!.isHidden = !styling || mark!.kind != .text
-        let editable = view.picked != nil && (mark == nil ? view.picked.flatMap(view.annotation)?.contents?.isEmpty == false
-                                              : [.text, .note].contains(mark!.kind))
-        buttons[#selector(editPicked)]!.isHidden = !editable
-        buttons[#selector(deletePicked)]!.isHidden = view.picked == nil
-        var x: CGFloat = 12
-        for item in styleBar.subviews where !item.isHidden {
-            let label = item === styleLabel
-            let width = label ? ceil(styleLabel.fittingSize.width) : 26
-            item.frame = NSRect(x: x, y: label || item === sizeLabel ? 10 : 5, width: width,
-                                height: label || item === sizeLabel ? 16 : 26)
-            x += width + (label ? 12 : 3)
+
+        let parts = [styleBar] + styleBar.subviews
+        var frames = Array(repeating: core_Cell(), count: parts.count)
+        let result = weaver_style_frames(shown, styleLabel.fittingSize.width, core_Cell(page), &frames, frames.count)
+        guard result == 0, blood_last_trap_code() == 0 else { return }
+        for (part, frame) in zip(parts, frames) {
+            part.isHidden = frame.width == 0
+            if frame.width > 0 { part.frame = NSRect(frame) }
         }
-        styleBar.frame = NSRect(x: page.midX - (x + 5) / 2, y: page.maxY - 50, width: x + 5, height: 36).integral
     }
 }
 

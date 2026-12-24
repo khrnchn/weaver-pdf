@@ -1,0 +1,370 @@
+namespace core.state
+
+// What is open, selected and permitted. `first` and `last` are the ends of the page selection, which holds `selected` rows.
+// `changes`, `comments` and `printing` count only if every appended file allows them too.
+@repr(C)
+pub struct Situation {
+    busy: bool, open: bool, assembly: bool, changes: bool, comments: bool, printing: bool
+    picked: bool, undo: bool, redo: bool, found: bool
+    pages: u64, index: u64, selected: u64, first: u64, last: u64
+    zoom: f64, smallest: f64, largest: f64
+}
+
+// Which commands work now, one bit for each rule. Commands under the same rule share a bit.
+@export("weaver_commands")
+pub fn commands(now: Situation) -> u32 {
+    // A progress sheet stops clicks but not shortcuts, and its result belongs to the document as it was.
+    if now.busy { return 0 }
+    if !now.open { return 1 }
+    let rules: [bool; 19] = [
+        true,                                                   // Open a file.
+        true,                                                   // Anything else that only needs a document.
+        now.changes,                                            // Read scans.
+        now.changes && now.assembly && now.comments,            // Edit the page's own text.
+        now.assembly && now.comments,                           // Add marks.
+        now.picked,
+        now.undo,
+        now.redo,
+        now.assembly && now.last + 1 != now.selected,           // Move earlier, unless the selection is already first.
+        now.assembly && now.first + now.selected != now.pages,  // Move later.
+        now.assembly,
+        now.assembly && now.selected < now.pages,               // Remove, which must leave a page.
+        now.printing,
+        now.assembly && now.pages > 1,                          // Split.
+        now.index > 0,
+        now.index + 1 < now.pages,
+        now.found,
+        now.zoom < now.largest,
+        now.zoom > now.smallest,
+    ]
+    let bits: u32 = 0
+    for i in 0..rules.len() {
+        if rules[i] { bits = bits | (1u32 << i.to_u32()) }
+    }
+    bits
+}
+
+test "commands follow the selection, the permissions and what is open" {
+    let now = Situation { busy: false, open: true, assembly: true, changes: true, comments: true, printing: true,
+        picked: false, undo: false, redo: true, found: false, pages: 5, index: 0, selected: 2, first: 0, last: 1,
+        zoom: 8.0, smallest: 0.1, largest: 8.0 }
+    // No pick, no undo, not earlier, no previous page, no matches, no larger.
+    assert commands(now) == 0b100_1011_1110_1001_1111
+    // Rows 0 and 2 can move either way, and rows 3 and 4 only earlier.
+    assert commands(Situation { last: 2, ..now }) & 0x300 == 0x300
+    assert commands(Situation { first: 3, last: 4, ..now }) & 0x300 == 0x100
+    assert commands(Situation { selected: 5, last: 4, ..now }) & 0xb00 == 0
+    assert commands(Situation { pages: 1, selected: 1, last: 0, ..now }) & 0xab00 == 0
+    // Without comments there are no marks, and without assembly nothing changes pages either.
+    assert commands(Situation { comments: false, ..now }) & 0x18 == 0
+    assert commands(Situation { changes: false, ..now }) & 0x1c == 0x10
+    assert commands(Situation { assembly: false, ..now }) & 0x2f18 == 0
+    assert commands(Situation { open: false, ..now }) == 1
+    assert commands(Situation { busy: true, ..now }) == 0
+}
+
+fn cell(x: f64, y: f64, width: f64, height: f64) -> core.Cell { core.Cell { x, y, width, height } }
+
+// Lay out a window with a document. `tabs` and `tools` hold the natural widths of their buttons, where 0 in `tools`
+// starts a new group. `total` is the natural width of the page count.
+// `frames` gets the fixed parts in the order below, then the tabs, then the tools, with a group's place being its divider.
+// What does not fit has no width. Return -1 if `frames` has the wrong size.
+@export("weaver_arrange")
+pub fn arrange(w: f64, h: f64, finding: bool, thumbnails: bool, total: f64, tabs: [f64], tools: [f64], mut frames: [core.Cell]) -> i32 {
+    if frames.len() != 29 + tabs.len() + tools.len() { return -1 }
+    let top = if finding { 138.0 } else { 98.0 }
+    let tall = std.f64.max(0.0, h - top - 30.0)
+    let side = if !thumbnails { 0.0 } else if w < 760.0 { 124.0 } else { 148.0 }
+    let rail = std.f64.max(124.0, side)
+    let counted = std.f64.min(59.0, total.ceil())
+    let sliding = w >= 640.0
+    let left = if sliding { w - 246.0 } else { w - 122.0 }
+    let field = std.f64.max(12.0, w - 510.0)
+    let parts: [core.Cell; 29] = [
+        cell(side, top, w - side, tall),                                // The page.
+        cell(0.0, 0.0, w, 40.0),                                        // Header, ribbon, find bar and status bar.
+        cell(0.0, 40.0, w, 58.0),
+        cell(0.0, 98.0, w, 40.0),
+        cell(0.0, h - 30.0, w, 30.0),
+        cell(0.0, top, rail, tall),                                     // The sidebar, and the thumbnails in it.
+        cell(1.0, 0.0, rail - 2.0, tall),
+        cell(8.0, 5.0, 30.0, 30.0),                                     // Header: sidebar, open, undo, redo, find, export.
+        cell(40.0, 5.0, 30.0, 30.0),
+        cell(w - 194.0, 5.0, 30.0, 30.0),
+        cell(w - 162.0, 5.0, 30.0, 30.0),
+        cell(w - 130.0, 5.0, 30.0, 30.0),
+        cell(w - 92.0, 5.0, 82.0, 30.0),
+        cell(w - 62.0, 5.0, 54.0, 48.0),                                // Ribbon: more.
+        cell(8.0, 3.0, 24.0, 24.0),                                     // Status bar: previous, page, page count, next.
+        cell(36.0, 5.0, 46.0, 20.0),
+        cell(87.0, 7.0, counted, 17.0),
+        cell(87.0 + counted + 6.0, 3.0, 24.0, 24.0),
+        cell(left - 62.0, 3.0, 24.0, 24.0),                             // Fit width, fit page, out, slider, in, level.
+        cell(left - 34.0, 3.0, 24.0, 24.0),
+        cell(left, 3.0, 24.0, 24.0),
+        cell(w - 218.0, 5.0, if sliding { 120.0 } else { 0.0 }, 20.0),
+        cell(w - 94.0, 3.0, 24.0, 24.0),
+        cell(w - 66.0, 3.0, 58.0, 24.0),
+        cell(field, 6.0, w - field - 229.0, 27.0),                      // Find bar: text, result, previous, next, close.
+        cell(w - 219.0, 12.0, 104.0, 17.0),
+        cell(w - 110.0, 5.0, 30.0, 30.0),
+        cell(w - 78.0, 5.0, 30.0, 30.0),
+        cell(w - 40.0, 5.0, 30.0, 30.0),
+    ]
+    for i in 0..parts.len() { frames[i] = parts[i] }
+    let x = 82.0
+    for i in 0..tabs.len() {
+        let width = tabs[i].ceil() + 18.0
+        frames[29 + i] = cell(x, 6.0, width, 28.0)
+        x = x + width + 2.0
+    }
+    let widths: Vec<f64> = []
+    for tool in tools { widths.push(if tool > 0.0 { std.f64.max(54.0, tool.ceil() + 10.0) } else { 0.0 }) }
+    let places: Vec<f64> = Vec.filled(tools.len(), -1.0)
+    if core.ribbon(widths, w, mut places) != 0 { return -1 }
+    for i in 0..tools.len() {
+        frames[29 + tabs.len() + i] = if places[i] < 0.0 {
+            cell(0.0, 0.0, 0.0, 0.0)
+        } else if widths[i] == 0.0 {
+            cell(places[i], 12.0, 1.0, 34.0)
+        } else { cell(places[i], 5.0, widths[i], 48.0) }
+    }
+    0
+}
+
+test "a window's parts fill it, make room for find and drop what does not fit" {
+    let tabs: Vec<f64> = [30.2, 40.0]
+    let tools: Vec<f64> = [40.0, 0.0, 60.5]
+    let frames = Vec.filled(34, cell(0.0, 0.0, 0.0, 0.0))
+    assert arrange(1000.0, 700.0, false, true, 20.5, tabs, tools, mut frames) == 0
+    assert frames[0].x == 148.0 && frames[0].y == 98.0 && frames[0].width == 852.0 && frames[0].height == 572.0
+    assert frames[16].width == 21.0 && frames[17].x == 114.0 && frames[21].width == 120.0
+    assert frames[29].x == 82.0 && frames[29].width == 49.0 && frames[30].x == 133.0 && frames[30].width == 58.0
+    assert frames[31].width == 54.0 && frames[32].x == 69.0 && frames[32].width == 1.0 && frames[33].width == 71.0
+    assert arrange(150.0, 100.0, true, false, 90.0, tabs, tools, mut frames) == 0
+    assert frames[0].x == 0.0 && frames[0].y == 138.0 && frames[0].height == 0.0 && frames[5].width == 124.0
+    assert frames[16].width == 59.0 && frames[21].width == 0.0 && frames[32].width == 0.0 && frames[33].width == 0.0
+    assert arrange(200.0, 100.0, true, false, 90.0, tabs, tabs, mut frames) == -1
+}
+
+// What the style bar describes. `marked` is false for an annotation that came with the file, and then `worded` tells
+// whether it has text to edit. `kind` counts from highlight, underline, strikeout, note, text, to pen and other shapes.
+@repr(C) @derive(Copy)
+pub struct Styled {
+    selecting: bool, retyping: bool, editing: bool, picked: bool, replacing: bool
+    marked: bool, filled: bool, explained: bool, worded: bool
+    kind: u64, page: f64
+}
+
+// Which parts of the style bar show, one bit each: the bar, its label, colors, size, font, edit and delete.
+// `caption` is 0 for the tool's hint, 1 for the mark's title, 2 for page text being replaced and 3 for why it was covered.
+@export("weaver_style")
+pub fn style(move now: Styled, mut caption: i32) -> u32 {
+    let working = now.editing || now.picked
+    if now.selecting && !working { return 0 }
+    let words = now.marked && now.kind == 4
+    let covers = working && words && now.filled && !now.replacing
+    caption = if now.replacing { 2 } else if covers && now.page >= 740.0 && now.explained { 3 } else if working { 1 } else { 0 }
+    let bits: u32 = 1
+    if !working || now.page >= 440.0 || covers { bits = bits | 2 }
+    if now.marked && (!covers || now.page >= 520.0) && (working || (!now.retyping && now.page >= 520.0)) {
+        bits = bits | 4
+        if now.kind >= 4 { bits = bits | 8 }
+        if words { bits = bits | 16 }
+    }
+    if now.picked && (if now.marked { now.kind == 3 || now.kind == 4 } else { now.worded }) { bits = bits | 32 }
+    if now.picked { bits = bits | 64 }
+    bits
+}
+
+// Place the bar and then its parts from left to right, given the bits above and the label's width.
+// Hidden parts get no width. Return -1 if `frames` has the wrong size.
+@export("weaver_style_frames")
+pub fn style_frames(shown: u32, label: f64, move page: core.Cell, mut frames: [core.Cell]) -> i32 {
+    // Label, six colors, smaller, size, larger, font, edit, delete and done.
+    let needs: [u32; 14] = [2, 4, 4, 4, 4, 4, 4, 8, 8, 8, 16, 32, 64, 1]
+    if frames.len() != needs.len() + 1 { return -1 }
+    let x = 12.0
+    for i in 0..needs.len() {
+        frames[i + 1] = cell(0.0, 0.0, 0.0, 0.0)
+        if shown & needs[i] == 0 { continue }
+        let width = if i == 0 { label.ceil() } else { 26.0 }
+        frames[i + 1] = if i == 0 || i == 8 { cell(x, 10.0, width, 16.0) } else { cell(x, 5.0, width, 26.0) }
+        x = x + width + (if i == 0 { 12.0 } else { 3.0 })
+    }
+    let left = page.x + page.width / 2.0 - (x + 5.0) / 2.0
+    let top = page.y + page.height - 50.0
+    frames[0] = cell(left.floor(), top.floor(), (left + x + 5.0).ceil() - left.floor(), (top + 36.0).ceil() - top.floor())
+    0
+}
+
+test "the style bar offers what the mark has and centers itself on whole points" {
+    let caption: i32 = -1
+    let blank = Styled { selecting: true, retyping: false, editing: false, picked: false, replacing: false,
+        marked: false, filled: false, explained: false, worded: false, kind: 0, page: 800.0 }
+    assert style(blank, mut caption) == 0 && caption == -1
+    let pen = Styled { selecting: false, marked: true, kind: 5, ..blank }
+    assert style(pen, mut caption) == 15 && caption == 0
+    assert style(Styled { page: 519.0, ..pen }, mut caption) == 3
+    assert style(Styled { retyping: true, kind: 4, ..pen }, mut caption) == 3
+    let cover = Styled { picked: true, marked: true, filled: true, explained: true, kind: 4, ..blank }
+    assert style(cover, mut caption) == 127 && caption == 3
+    assert style(Styled { page: 519.0, ..cover }, mut caption) == 99 && caption == 1
+    assert style(Styled { replacing: true, page: 430.0, ..cover }, mut caption) == 125 && caption == 2
+    // An annotation that came with the file can be deleted, and edited if it has text.
+    assert style(Styled { picked: true, ..blank }, mut caption) == 67
+    assert style(Styled { picked: true, worded: true, ..blank }, mut caption) == 99
+    let frames = Vec.filled(15, cell(0.0, 0.0, 0.0, 0.0))
+    assert style_frames(67, 40.5, cell(100.0, 98.0, 401.0, 500.0), mut frames) == 0
+    assert frames[1].x == 12.0 && frames[1].width == 41.0 && frames[13].x == 65.0 && frames[14].x == 94.0
+    assert frames[2].width == 0.0 && frames[0].x == 236.0 && frames[0].y == 548.0 && frames[0].width == 129.0 && frames[0].height == 36.0
+}
+
+// Where bookmarks and links land after pages change. Each one comes after its parent and names its original page,
+// or -1 for none, or -2 if it leads to the web. `rows` gets its new row, or -1 to keep it without a page, or -2 to
+// drop it, which happens when its page is gone and nothing under it still leads somewhere.
+// Links have the parent -1. Return -1 for a parent out of order.
+@export("weaver_targets")
+pub fn targets(pages: [u64], parents: [i64], originals: [i64], mut rows: [i64]) -> i32 {
+    if parents.len() != originals.len() || rows.len() != originals.len() { return -1 }
+    let places: Map<u64, i64> = Map.new()
+    for row in 0..pages.len() { places.insert(pages[row] / 4, row.to_i64()) }
+    for i in 0..rows.len() {
+        if parents[i] >= i.to_i64() { return -1 }
+        rows[i] = if originals[i] == -2 { -1 } else if originals[i] < 0 { -2 } else { places.get(originals[i].to_u64()) ?? -2 }
+    }
+    for k in 0..rows.len() {
+        let i = rows.len() - 1 - k
+        if rows[i] != -2 && parents[i] >= 0 {
+            let parent = parents[i].to_u64()
+            if rows[parent] == -2 { rows[parent] = -1 }
+        }
+    }
+    0
+}
+
+test "bookmarks follow their pages and stay for the ones under them" {
+    // Page 3 comes first and is turned, page 0 second, and pages 1 and 2 are gone.
+    let pages: Vec<u64> = [13, 0]
+    let parents: Vec<i64> = [-1, 0, 1, -1, -1, 4]
+    let originals: Vec<i64> = [1, 2, 3, 0, 2, -1]
+    let rows = Vec.filled(6, 0i64)
+    assert targets(pages, parents, originals, mut rows) == 0
+    assert rows[0] == -1 && rows[1] == -1 && rows[2] == 0 && rows[3] == 1 && rows[4] == -2 && rows[5] == -2
+    let web: Vec<i64> = [-1, 0]
+    let away: Vec<i64> = [1, -2]
+    let two = Vec.filled(2, 0i64)
+    assert targets(pages, web, away, mut two) == 0 && two[0] == -1 && two[1] == -1
+    let loop_back: Vec<i64> = [0, -1]
+    assert targets(pages, loop_back, away, mut two) == -1
+}
+
+// The page a search result is on after pages change, and its place among the results there.
+// `rows` holds each result's page before the change. Without that page now, the search goes on from `selection`.
+@export("weaver_resume")
+pub fn resume(rows: [u64], match_index: u64, before: [u64], after: [u64], selection: u64, mut place: u64) -> u64 {
+    place = 0
+    let row = rows[match_index]
+    for i in 0..match_index {
+        if rows[i] == row { place = place + 1 }
+    }
+    if row < before.len() {
+        for i in 0..after.len() {
+            if after[i] / 4 == before[row] / 4 { return i }
+        }
+    }
+    selection
+}
+
+test "a search result is found again on its page, or the search goes on from the selection" {
+    let rows: Vec<u64> = [0, 1, 1, 2]
+    let before: Vec<u64> = [0, 4, 8]
+    let turned: Vec<u64> = [8, 5, 0]
+    let place: u64 = 9
+    assert resume(rows, 2, before, turned, 0, mut place) == 1 && place == 1
+    assert resume(rows, 3, before, turned, 1, mut place) == 0 && place == 0
+    let gone: Vec<u64> = [0, 8]
+    assert resume(rows, 1, before, gone, 1, mut place) == 1 && place == 0
+}
+
+// A line read from a scan: its lower corners and height on the page, how wide its text is in 1 point Helvetica,
+// and its number of bytes in the page font's encoding.
+@repr(C) @derive(Copy)
+pub struct ScanLine { x: f64, y: f64, to_x: f64, to_y: f64, height: f64, natural: f64, count: u64 }
+
+// Lay invisible text over a one-page file, so it can be searched and copied but looks the same.
+// Null if the page cannot take it.
+@export("weaver_scan")
+pub fn scan(page: [u8], text: [u8], lines: [ScanLine], mut count: u64) -> std.ffi.MutPtr<u8> needs { core.pdf.Heap } {
+    count = 0
+    try { core.pdf.give(add_hidden(page, text, lines)?, mut count) } catch { core.pdf.TextProblem { .. } => std.ffi.MutPtr.null() }
+}
+
+fn add_hidden(page: [u8], text: [u8], lines: [ScanLine]) -> std.bytes.Bytes fails { core.pdf.TextProblem } {
+    let file = core.pdf.parse(page)?
+    let node = file.head(file.page)
+    let contents = file.get(node, "Contents")
+    let .Ref(number) = contents else { fail core.pdf.TextProblem { reason: "This page has no single content stream." } }
+    let old = file.decoded(contents)?
+
+    let output = std.bytes.Bytes.new()
+    output.push_str("q\n")
+    output.push_bytes(file.view(old))
+    output.push_str("\nQ\n")
+    let at: u64 = 0
+    for line in lines {
+        let words = text[at..(at + line.count)]
+        at += line.count
+        let width = std.f64.hypot(line.to_x - line.x, line.to_y - line.y)
+        if words.len() == 0 || !(width > 0.0) || !(line.natural > 0.0) { continue }
+        let size = std.f64.max(1.0, line.height * 0.8)
+        let x = (line.to_x - line.x) / width
+        let y = (line.to_y - line.y) / width
+        let foot = line.height * 0.2
+        output.push_str("BT 3 Tr /WeaverScan ")
+        core.pdf.push_decimal(mut output, size)
+        output.push_str(" Tf ")
+        core.pdf.push_decimal(mut output, width / (line.natural * size) * 100.0)
+        output.push_str(" Tz ")
+        for value in [x, y, -y, x, line.x - y * foot, line.y + x * foot] {
+            core.pdf.push_decimal(mut output, value)
+            output.push_byte(' ')
+        }
+        output.push_str("Tm <")
+        for byte in words { output.push_hex(byte.to_u64(), 2, .Upper) }
+        output.push_str("> Tj ET\n")
+    }
+    let stream = file.text(output.view_of())
+    let i = file.index(number) ?? 0
+    file.objects[i].head = file.set(.None, "Length", .None)
+    file.objects[i].stream = .Some(stream)
+
+    let font = file.objects[file.objects.len() - 1].number + 1
+    let made: core.pdf.Node = .None
+    for (key, name) in [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Helvetica"), ("Encoding", "WinAnsiEncoding")] {
+        let value = file.text(name)
+        made = file.set(made, key, .Name(value))
+    }
+    file.objects.push(core.pdf.Object { number: font, head: made, stream: .None })
+    let resources = file.resolve(file.get(node, "Resources"))
+    let fonts = file.set(file.resolve(file.get(resources, "Font")), "WeaverScan", .Ref(font))
+    let shared = file.set(resources, "Font", fonts)
+    file.put(file.page, file.set(node, "Resources", shared))
+    file.data()
+}
+
+test "scanned words are laid over the page and leave what was there" {
+    let page = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>/ProcSet[/PDF]>> >>",
+        "<</Length 5/Old 1>>\nstream\nq Q n\nendstream", "null"], "<</Root 1 0 R>>")
+    let line = ScanLine { x: 10.0, y: 20.0, to_x: 110.0, to_y: 20.0, height: 10.0, natural: 25.0, count: 2 }
+    let flat = ScanLine { to_x: 10.0, ..line }
+    let result = add_hidden(page, "xyA(", [flat, line])?
+    let text = result.to_str()?
+    assert text.contains("4 0 obj\n<</Length 71>>\nstream\nq\nq Q n\nQ\nBT 3 Tr /WeaverScan 8 Tf 50 Tz 1 0 0 1 10 22 Tm <4128> Tj ET\n\nendstream")
+    assert text.contains("/Resources <</Font <</F1 5 0 R /WeaverScan 6 0 R>> /ProcSet [/PDF]>>")
+    assert text.contains("6 0 obj\n<</BaseFont /Helvetica /Encoding /WinAnsiEncoding /Subtype /Type1 /Type /Font>>")
+    let bare = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Page>>"], "<</Root 1 0 R>>")
+    let reason = try { add_hidden(bare, "", [])?; "" } catch { core.pdf.TextProblem { reason } => reason }
+    assert reason == "This page has no single content stream."
+}

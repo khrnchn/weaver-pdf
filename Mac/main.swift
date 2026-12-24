@@ -126,9 +126,8 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func refresh() {
         rail.follow(index)
         window.title = name
-        for (action, button) in buttons {
-            button.isEnabled = available(action)
-        }
+        let allowed = allowedCommands
+        for (action, button) in buttons { button.isEnabled = allowed >> (Self.commandBits[action] ?? 1) & 1 == 1 }
         let tools: [Selector: Tool] = [#selector(selectTool): .select, #selector(editTool): .edit, #selector(textTool): .text,
                                        #selector(highlight): .highlight, #selector(underline): .underline,
                                        #selector(strikeout): .strikeout, #selector(note): .note, #selector(penTool): .pen,
@@ -358,9 +357,11 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         rail.display(nil)
         var resume: (row: Int, place: Int)?
         if finding, matches.indices.contains(match), let old = view.document {
-            let rows = matches.map { $0.pages.first.map(old.index(for:)) ?? 0 }
-            let id = last.pages.indices.contains(rows[match]) ? last.pages[rows[match]] / 4 : nil
-            resume = (plan.pages.firstIndex { $0 / 4 == id } ?? plan.selection, rows[..<match].filter { $0 == rows[match] }.count)
+            let rows = matches.map { UInt64($0.pages.first.map(old.index(for:)) ?? 0) }
+            var place: UInt64 = 0
+            let row = weaver_resume(rows, rows.count, UInt64(match), last.pages, last.pages.count, plan.pages, plan.pages.count,
+                                    UInt64(plan.selection), &place)
+            if blood_last_trap_code() == 0 { resume = (Int(row), Int(place)) }
         }
         resetSearch()
         resumeMatch = resume

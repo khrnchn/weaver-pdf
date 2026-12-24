@@ -10,7 +10,7 @@ extension CGRect {
 
 // Geometry is in PDF page coordinates, so marks follow their source page through reordering.
 struct Markup: Equatable {
-    enum Kind: String { case highlight, underline, strikeout, note, text, pen, box, signature, check }
+    enum Kind: String, CaseIterable { case highlight, underline, strikeout, note, text, pen, box, signature, check }
     static let textInset: CGFloat = 2
 
     var id = UUID()

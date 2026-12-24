@@ -615,7 +615,7 @@ pub fn give(bytes: [u8], mut count: u64) -> std.ffi.MutPtr<u8> needs { Heap } {
 }
 
 // A file of these objects, numbered from 1. An empty one is listed at offset 0, as reserved but never written.
-priv fn sample(objects: [str], trailer: str) -> str {
+fn sample(objects: [str], trailer: str) -> str {
     let text = "%PDF-1.4\n"
     let table = "xref\n0 ${objects.len() + 1}\n0000000000 65535 f \n"
     for i in 0..objects.len() {

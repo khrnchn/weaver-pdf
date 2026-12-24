@@ -138,38 +138,32 @@ extension Reader: NSMenuItemValidation {
         return available(action)
     }
 
-    func available(_ action: Selector) -> Bool {
-        // A progress sheet stops clicks but not shortcuts, and its result belongs to the document as it was.
-        if progressSheet != nil { return false }
-        if action == #selector(choose) || action == #selector(importImages) { return true }
-        guard let source else { return false }
-        switch action {
-        case #selector(recognize): return source.allowsDocumentChanges && plan.additions.allSatisfy(\.allowsDocumentChanges)
-        case #selector(editTool) where !source.allowsDocumentChanges || !plan.additions.allSatisfy(\.allowsDocumentChanges):
-            return false
-        case #selector(note), #selector(sign), #selector(tick), #selector(cross), #selector(dateTool), #selector(highlight), #selector(underline), #selector(strikeout),
-             #selector(textTool), #selector(editTool), #selector(penTool), #selector(boxTool):
-            return source.allowsDocumentAssembly && source.allowsCommenting &&
-                plan.additions.allSatisfy { $0.allowsCommenting }
-        case #selector(deletePicked), #selector(editPicked): return view.picked != nil
-        case #selector(undo), #selector(menuUndo): return !history.isEmpty
-        case #selector(redo), #selector(menuRedo): return !future.isEmpty
-        case #selector(earlier): return source.allowsDocumentAssembly && targets != IndexSet(integersIn: 0..<targets.count)
-        case #selector(later):
-            let count = plan.pages.count
-            return source.allowsDocumentAssembly && targets != IndexSet(integersIn: (count - targets.count)..<count)
-        case #selector(combine), #selector(extract), #selector(rotate): return source.allowsDocumentAssembly
-        case #selector(removePage): return source.allowsDocumentAssembly && targets.count < plan.pages.count
-        case #selector(printPages): return source.allowsPrinting && plan.additions.allSatisfy { $0.allowsPrinting }
-        case #selector(splitCopy): return source.allowsDocumentAssembly && plan.pages.count > 1
-        case #selector(previousPage), #selector(firstPage): return index > 0
-        case #selector(nextPage), #selector(lastPage): return index + 1 < plan.pages.count
-        case #selector(previousMatch), #selector(nextMatch): return !matches.isEmpty
-        case #selector(larger): return view.scaleFactor < Self.maxScale
-        case #selector(smaller): return view.scaleFactor > Self.minScale
-        default: return true
-        }
+    // Commands that need more than an open document, by their bit in weaver_commands. The others have bit 1.
+    static let commandBits: [Selector: UInt32] = [
+        #selector(choose): 0, #selector(importImages): 0, #selector(recognize): 2, #selector(editTool): 3,
+        #selector(note): 4, #selector(sign): 4, #selector(tick): 4, #selector(cross): 4, #selector(dateTool): 4,
+        #selector(highlight): 4, #selector(underline): 4, #selector(strikeout): 4, #selector(textTool): 4,
+        #selector(penTool): 4, #selector(boxTool): 4, #selector(deletePicked): 5, #selector(editPicked): 5,
+        #selector(undo): 6, #selector(menuUndo): 6, #selector(redo): 7, #selector(menuRedo): 7,
+        #selector(earlier): 8, #selector(later): 9, #selector(combine): 10, #selector(extract): 10, #selector(rotate): 10,
+        #selector(removePage): 11, #selector(printPages): 12, #selector(splitCopy): 13,
+        #selector(previousPage): 14, #selector(firstPage): 14, #selector(nextPage): 15, #selector(lastPage): 15,
+        #selector(previousMatch): 16, #selector(nextMatch): 16, #selector(larger): 17, #selector(smaller): 18]
+
+    var allowedCommands: UInt32 {
+        let rows = targets, files = [source].compactMap { $0 } + plan.additions
+        var now = core_state_Situation(
+            busy: progressSheet != nil, open: source != nil, assembly: source?.allowsDocumentAssembly == true,
+            changes: files.allSatisfy(\.allowsDocumentChanges), comments: files.allSatisfy(\.allowsCommenting),
+            printing: files.allSatisfy(\.allowsPrinting), picked: view.picked != nil, undo: !history.isEmpty,
+            redo: !future.isEmpty, found: !matches.isEmpty, pages: UInt64(plan.pages.count), index: UInt64(index),
+            selected: UInt64(rows.count), first: UInt64(rows.first!), last: UInt64(rows.last!),
+            zoom: view.scaleFactor, smallest: Self.minScale, largest: Self.maxScale)
+        // A trap returns zero, which allows nothing.
+        return weaver_commands(&now)
     }
+
+    func available(_ action: Selector) -> Bool { allowedCommands >> (Self.commandBits[action] ?? 1) & 1 == 1 }
 
     @objc func toggleRail() { showRail.toggle(); refresh() }
     @objc func focusPage() { pageField.selectText(nil) }

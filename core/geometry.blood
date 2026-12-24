@@ -278,7 +278,6 @@ test "drawn ink is normalized to its frame and a flat line keeps some height" {
 
 // Lay out ribbon tools from their widths, where 0 starts a new group. `places` gets the left edge of each tool, or the
 // divider's line for a group, or -1 for what does not fit. Once one tool does not fit, all after it go under More too.
-@export("weaver_ribbon")
 pub fn ribbon(widths: [f64], window: f64, mut places: [f64]) -> i32 {
     if widths.len() != places.len() { return -1 }
     let needed = 8.0

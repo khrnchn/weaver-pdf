@@ -55,34 +55,26 @@ extension PDFPage {
     }
 }
 
-extension PageFile {
-    // Lay invisible text over the page, so it can be searched and copied but looks the same.
-    mutating func addHidden(_ lines: [ScanLine]) throws {
-        guard var node = objects[page]?.head.dict, let contents = node["Contents"]?.ref else {
-            throw TextProblem("This page has no single content stream.")
-        }
-        var output = "\nQ\n"
-        for line in lines {
-            let width = hypot(line.end.x - line.start.x, line.end.y - line.start.y)
-            // The standard font covers Western European letters only.
-            guard let bytes = line.text.data(using: .windowsCP1252, allowLossyConversion: true), !bytes.isEmpty, width > 0 else { continue }
-            let size = max(1, line.height * 0.8)
-            let natural = (line.text as NSString).size(withAttributes: [.font: NSFont(name: "Helvetica", size: size)!]).width
-            let x = (line.end.x - line.start.x) / width, y = (line.end.y - line.start.y) / width
-            let foot = line.height * 0.2
-            let matrix = [x, y, -y, x, line.start.x - y * foot, line.start.y + x * foot].map { decimal($0) }.joined(separator: " ")
-            output += "BT 3 Tr /WeaverScan \(decimal(size)) Tf \(decimal(width / natural * 100)) Tz \(matrix) Tm \(PDFNode.string([UInt8](bytes)).source) Tj ET\n"
-        }
-        let font = (objects.keys.max() ?? 0) + 1
-        objects[font] = Object(head: .dict(["Type": .name("Font"), "Subtype": .name("Type1"), "BaseFont": .name("Helvetica"), "Encoding": .name("WinAnsiEncoding")]))
-        var resources = resolve(node["Resources"])?.dict ?? [:]
-        var fonts = resolve(resources["Font"])?.dict ?? [:]
-        fonts["WeaverScan"] = .ref(font)
-        resources["Font"] = .dict(fonts)
-        node["Resources"] = .dict(resources)
-        objects[page]!.head = .dict(node)
-        objects[contents] = Object(head: .dict([:]), stream: Array("q\n".utf8) + (try decoded(.ref(contents))) + Array(output.utf8))
+// Lay invisible text over a one-page file, so it can be searched and copied but looks the same.
+func addHidden(_ lines: [ScanLine], to page: Data) throws -> Data {
+    let font = [NSAttributedString.Key.font: NSFont(name: "Helvetica", size: 100)!]
+    var text = Data()
+    let placed = lines.map { line in
+        // The standard font covers Western European letters only.
+        let bytes = line.text.data(using: .windowsCP1252, allowLossyConversion: true) ?? Data()
+        text += bytes
+        return core_state_ScanLine(x: line.start.x, y: line.start.y, to_x: line.end.x, to_y: line.end.y, height: line.height,
+                                   natural: (line.text as NSString).size(withAttributes: font).width / 100, count: UInt64(bytes.count))
     }
+    var count: UInt64 = 0
+    let bytes = page.withUnsafeBytes { page in
+        text.withUnsafeBytes { text in
+            weaver_scan(page.bindMemory(to: UInt8.self).baseAddress, page.count, text.bindMemory(to: UInt8.self).baseAddress, text.count,
+                        placed, placed.count, &count)
+        }
+    }
+    guard blood_last_trap_code() == 0, let bytes else { throw FileProblem.verification }
+    return Data(bytesNoCopy: bytes, count: Int(count), deallocator: .free)
 }
 
 extension Reader {
@@ -124,9 +116,7 @@ extension Reader {
                     page.rotation = (page.rotation + turn) % 360
                     let lines = try withExtendedLifetime(alone) { try page.readScan() }
                     if lines.isEmpty { return nil }
-                    var file = try PageFile(data)
-                    try file.addHidden(lines)
-                    return file.data()
+                    return try addHidden(lines, to: data)
                 }
                 DispatchQueue.main.async {
                     if case let .success(data) = result {

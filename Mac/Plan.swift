@@ -125,45 +125,64 @@ struct Plan {
             for mark in marks[entry / 4] ?? [] { page.addAnnotation(mark.annotation()) }
         }
         output.documentAttributes = source.documentAttributes
-        restoreTargets(in: output, from: source, links: links)
-        return output
+        return restoreTargets(in: output, from: source, links: links) ? output : nil
     }
 
     // Copied pages bring no bookmarks, and their links still point into the file they came from.
-    private func restoreTargets(in output: PDFDocument, from source: PDFDocument, links: [(copy: PDFAnnotation, target: PDFDestination)]) {
-        var rows = [Int: Int]()
-        for (row, entry) in pages.enumerated() { rows[Int(entry / 4)] = row }
-        let root = PDFOutline()
-        var offset = 0
-        for file in [source] + additions {
-            func moved(_ old: PDFDestination?) -> PDFDestination? {
-                guard let old, let page = old.page else { return nil }
-                let i = file.index(for: page)
-                guard i < file.pageCount, let row = rows[offset + i] else { return nil }
-                let new = PDFDestination(page: output.page(at: row)!, at: old.point)
-                new.zoom = old.zoom
-                return new
+    private func restoreTargets(in output: PDFDocument, from source: PDFDocument, links: [(copy: PDFAnnotation, target: PDFDestination)]) -> Bool {
+        let files = [source] + additions
+        var items = [PDFOutline](), parents = [Int64](), originals = [Int64]()
+        var starts = [0]
+        for file in files { starts.append(starts.last! + file.pageCount) }
+        func original(_ target: PDFDestination?, in file: Int) -> Int64 {
+            guard let page = target?.page else { return -1 }
+            let i = files[file].index(for: page)
+            return i < files[file].pageCount ? Int64(starts[file] + i) : -1
+        }
+        for (k, file) in files.enumerated() {
+            guard let top = file.outlineRoot else { continue }
+            func add(under item: PDFOutline, _ parent: Int) {
+                for i in 0..<item.numberOfChildren {
+                    guard let child = item.child(at: i) else { continue }
+                    items.append(child)
+                    parents.append(Int64(parent))
+                    originals.append(child.action is PDFActionURL ? -2 : original(child.destination, in: k))
+                }
             }
-            // Drop a bookmark when its page is gone, unless ones under it still lead somewhere.
-            func copy(_ item: PDFOutline, into parent: PDFOutline) {
-                let new = PDFOutline()
-                new.label = item.label
-                for i in 0..<item.numberOfChildren { if let child = item.child(at: i) { copy(child, into: new) } }
-                if let web = item.action as? PDFActionURL { new.action = web }
-                else if let target = moved(item.destination) { new.destination = target }
-                else if new.numberOfChildren == 0 { return }
-                new.isOpen = item.isOpen
-                parent.insertChild(new, at: parent.numberOfChildren)
+            var next = items.count
+            add(under: top, -1)
+            while next < items.count {
+                add(under: items[next], next)
+                next += 1
             }
-            if let top = file.outlineRoot {
-                for i in 0..<top.numberOfChildren { if let child = top.child(at: i) { copy(child, into: root) } }
-            }
-            for link in links where link.target.page?.document === file {
-                if let target = moved(link.target) { link.copy.action = PDFActionGoTo(destination: target) }
-            }
-            offset += file.pageCount
+        }
+        for link in links {
+            parents.append(-1)
+            originals.append(files.lastIndex { $0 === link.target.page?.document }.map { original(link.target, in: $0) } ?? -1)
+        }
+        var rows = Array(repeating: Int64(0), count: originals.count)
+        let status = weaver_targets(pages, pages.count, parents, parents.count, originals, originals.count, &rows, rows.count)
+        guard status == 0, blood_last_trap_code() == 0 else { return false }
+
+        func moved(_ old: PDFDestination, to row: Int64) -> PDFDestination {
+            let new = PDFDestination(page: output.page(at: Int(row))!, at: old.point)
+            new.zoom = old.zoom
+            return new
+        }
+        let root = PDFOutline(), made = items.map { _ in PDFOutline() }
+        for (i, item) in items.enumerated() where rows[i] != -2 {
+            made[i].label = item.label
+            if originals[i] == -2 { made[i].action = item.action }
+            else if rows[i] >= 0 { made[i].destination = moved(item.destination!, to: rows[i]) }
+            let parent = parents[i] < 0 ? root : made[Int(parents[i])]
+            parent.insertChild(made[i], at: parent.numberOfChildren)
+        }
+        for (i, item) in items.enumerated() where rows[i] != -2 { made[i].isOpen = item.isOpen }
+        for (link, row) in zip(links, rows.dropFirst(items.count)) where row >= 0 {
+            link.copy.action = PDFActionGoTo(destination: moved(link.target, to: row))
         }
         if root.numberOfChildren > 0 { output.outlineRoot = root }
+        return true
     }
 }
 
