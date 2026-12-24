@@ -71,6 +71,9 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var name = "Weaver"
     var ready = false
     var launchURL: URL?
+    var recoveryFolder = URL.applicationSupportDirectory.appendingPathComponent("Weaver PDF/Recovery")
+    var draftRevision: UUID?
+    let draftQueue = DispatchQueue(label: "local.weaver.pdf.drafts")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
@@ -92,7 +95,9 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         ready = true
-        if let url = launchURL { _ = open(url) }
+        let recovered = offerDrafts()
+        if !recovered, let url = launchURL { _ = open(url) }
+        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.saveDraft() }
     }
 
     // Finder can deliver a file before the window exists.
@@ -147,12 +152,14 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func canDiscard() -> Bool {
         view.finishEditing()
         captureForms()
-        guard window.isDocumentEdited else { return true }
+        guard window.isDocumentEdited else { clearDraft(); return true }
         let alert = NSAlert()
         alert.messageText = "Discard unexported changes?"
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Discard")
-        return alert.runModal() == .alertSecondButtonReturn
+        guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        clearDraft()
+        return true
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { canDiscard() }
     func windowWillClose(_ notification: Notification) { window.isDocumentEdited = false }
@@ -349,6 +356,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if save(doc, suffix: "Weaver", of: plan) {
             cleanRevision = plan.revision
             window.isDocumentEdited = false
+            clearDraft()
         }
     }
 

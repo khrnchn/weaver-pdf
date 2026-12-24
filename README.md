@@ -68,6 +68,8 @@ Edits stay on one line and do not reflow a paragraph. Some lines cannot be repla
 
 Neither one is redaction. Weaver does not search for other copies of the text, such as in metadata, attachments or images, so do not rely on it to remove private information.
 
+If Weaver closes before you export, it offers your changes back the next time it opens. While you have unexported changes, it saves a copy about every ten seconds in `~/Library/Application Support/Weaver PDF/Recovery`. Only your account can read it, it is left out of Time Machine, and it is deleted once you export, discard or undo the changes. The copy is not encrypted by Weaver. Recovered work starts with a fresh undo history.
+
 Choose **Read Scans** on the Pages tab to make scanned pages searchable. Apple Vision reads them on this Mac and Weaver adds the words as invisible text over the picture. Sideways pages work, pages that already have text are left alone, and one undo removes it all. It reads Western European letters only and makes mistakes, so check names and numbers against the page. macOS may add its own text to scans you have viewed.
 
 Choose **Signature**, draw in the box and optionally check **Save to this Mac’s Keychain** before clicking **Place Signature**. Move the pointer to preview your ink, click to place it or press Escape to cancel. Saving is separate from placement. Next time, the saved drawing appears automatically. Use **Clear** to draw again, check **Replace saved signature** to update it, or choose **Forget Saved Signature** to remove it. This keeps one reusable drawing. Ink signatures have no cryptographic signing function.

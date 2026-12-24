@@ -58,7 +58,8 @@ extension Reader {
     // Groups share nothing, so `make test` runs each in its own process.
     func uiTest(_ group: String?) {
         window.makeKeyAndOrderFront(nil)
-        if group == nil || group == "layout" { layoutTest() }
+        if group == "crash" { crash() }
+        if group == nil || group == "layout" { layoutTest(); recoveryTest() }
         if group == nil || group == "canvas" { zoomTest(); contentTest(); editingTest(); flatTest() }
         if group == nil || group == "pages" { organizeTest(); selectionTest(); shortPageTest(); focusTest(); printTest(); formTest(); fillTest(); scanTest() }
     }
