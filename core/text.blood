@@ -62,6 +62,16 @@ fn is_visible(text: [u8]) -> bool {
     false
 }
 
+// True for a PDF text string that holds only blanks.
+fn is_blank_string(text: [u8]) -> bool {
+    if !std.bytes.starts_with(text, [0xFEu8, 0xFF]) {
+        for byte in text { if !is_blank(byte.to_u32()) { return false } }
+        return true
+    }
+    for i in 1..(text.len() / 2) { if !is_blank(text[i * 2].to_u32() * 256 + text[i * 2 + 1].to_u32()) { return false } }
+    text.len() % 2 == 0
+}
+
 // The visible letters of a text in a fixed order, to compare texts drawn in different orders.
 fn letters(text: [u8]) -> Vec<u64> needs { Unicode } {
     let result: Vec<u64> = []
@@ -295,6 +305,7 @@ struct Show {
     length: f64
     space: Option<core.pdf.Span>, fill: core.pdf.Span
     hidden: bool, alternate: bool
+    blank: bool          // Marked as a blank for screen readers. New letters must leave that mark.
     glyphs: u64, count: u64
 }
 
@@ -365,6 +376,7 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
     let pen = IDENTITY
     let alternates: Vec<bool> = []
     let inside: u64 = 0
+    let blank = false
     let operands: Vec<core.pdf.Node> = []
     let numbers: Vec<f64> = []
     let path: Vec<Point> = []
@@ -482,18 +494,27 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
                 state.space = .None
                 state.fill = raw
             },
-            "BMC" => alternates.push(false),
+            "BMC" => {
+                blank = false
+                alternates.push(false)
+            },
             "BDC" => {
                 let entry = if operands.len() > 0 { operands[operands.len() - 1] } else { core.pdf.Node.None }
                 if entry is .Name(name) {
                     let named = file.resolve(file.get(properties, file.view(name)))
                     if !(named is .None) { entry = named }
                 }
-                let alternate = !(file.get(entry, "ActualText") is .None)
+                let copy = file.get(entry, "ActualText")
+                blank = false
+                if copy is .String(string) { blank = is_blank_string(file.view(string)) }
+                let alternate = !blank && !(copy is .None)
                 alternates.push(alternate)
                 if alternate { inside += 1 }
             },
-            "EMC" => if alternates.try_pop() is .Some(alternate) && alternate { inside -= 1 },
+            "EMC" => {
+                blank = false
+                if alternates.try_pop() is .Some(alternate) && alternate { inside -= 1 }
+            },
             "ID" => {
                 // Inline image bytes are not tokens. Skip to the EI that follows them.
                 let bytes = file.bytes.view_of()[..lexer.end]
@@ -529,7 +550,7 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
                     start, end: lexer.at, font: state.font, size: state.size, spacing: state.spacing,
                     word_spacing: state.word_spacing, stretch: state.stretch,
                     matrix: placed, scale: std.f64.hypot(placed.a, placed.b), length: x, space: state.space, fill: state.fill,
-                    hidden: state.mode >= 3.0, alternate: inside > 0, glyphs: first, count: scan.glyphs.len() - first,
+                    hidden: state.mode >= 3.0, alternate: inside > 0, blank, glyphs: first, count: scan.glyphs.len() - first,
                 })
                 pen = Matrix { x, ..IDENTITY }.then(pen)
             },
@@ -539,6 +560,17 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
         numbers.clear()
         file.skip_blanks(mut lexer)
         start = lexer.at
+    }
+
+    // Some forms type their checkboxes. The box sits in the middle of its letter, on the baseline.
+    for glyph in scan.glyphs {
+        let text = file.view(glyph.text)
+        if !std.bytes.eq(text, "☐") && !std.bytes.eq(text, "□") && !std.bytes.eq(text, "❑") && !std.bytes.eq(text, "❏") { continue }
+        let show = scan.shows[glyph.show]
+        let side = std.f64.min(glyph.width, show.size * 0.75)
+        let left = glyph.x + (glyph.width - side) / 2.0
+        scan.add_box([show.matrix.apply(left, 0.0), show.matrix.apply(left + side, 0.0),
+            show.matrix.apply(left + side, side), show.matrix.apply(left, side)])
     }
 
     // Rows of underscores or dots are blanks to write on.
@@ -674,7 +706,9 @@ fn edit(page: [u8], old: [u8], new: [u8], area: core.Cell, crop: core.Cell, styl
         }
     }
     for object in file.objects {
-        if !(file.get(object.head, "ActualText") is .None) {
+        let copy = file.get(object.head, "ActualText")
+        if copy is .String(string) && is_blank_string(file.view(string)) { continue }
+        if !(copy is .None) {
             fail core.pdf.TextProblem { reason: "This text carries a separate copy for accessibility." }
         }
     }
@@ -891,6 +925,7 @@ fn edit(page: [u8], old: [u8], new: [u8], area: core.Cell, crop: core.Cell, styl
 
         out.push_bytes(file.bytes.view_of()[done..op.start])
         done = op.end
+        if op.blank && index == host { out.push_str(" EMC ") }
         let current = its.key
         let height = op.size
         let painted = false
@@ -945,6 +980,7 @@ fn edit(page: [u8], old: [u8], new: [u8], area: core.Cell, crop: core.Cell, styl
             }
         }
         out.push_str("] TJ ")
+        if op.blank && index == host { out.push_str("/Span BMC ") }
     }
     out.push_bytes(file.bytes.view_of()[done..(scan.content.start + scan.content.len)])
     if file.get(file.head(file.page), "Contents") is .Ref(number) && file.index(number) is .Some(at) {
@@ -1081,6 +1117,10 @@ test "lines that cannot be edited say why" {
     assert changed(page, "pay", long, PLAIN) == "The new text runs off the page."
     assert changed(page_with("BT 3 Tr ET $text", LETTERS, "")?, "pay", "day", PLAIN) == "This is the hidden text layer of a scan."
     assert changed(page_with("/Span <</ActualText (x)>> BDC $text EMC", LETTERS, "")?, "pay", "day", PLAIN) == "This text carries a separate copy for accessibility."
+    // A copy that only says "blank" hides nothing, and new letters are not left inside it.
+    let spaced = page_with("BT /F1 10 Tf 1 0 0 1 50 700 Tm (pay) Tj /Span <</ActualText <FEFF0020>>> BDC 1 0 0 1 65 700 Tm ( ) Tj EMC 1 0 0 1 70 700 Tm (now) Tj ET", LETTERS, "")?
+    assert changed(spaced, "pay now", "pays now", PLAIN) == "50:pays;70: ;75:now;"
+    assert changed(spaced, "pay now", "pay a now", PLAIN) == "50:pay;65: a ;80:now;"
     assert changed(page_with("$text BT /F1 10 Tf 0 1 -1 0 80 700 Tm (up) Tj ET", LETTERS, "")?, "payup", "payp", PLAIN) == "This line turns partway."
     assert changed(page_with("BT 0 -12 TD ET", LETTERS, "")?, "pay", "day", PLAIN) == "This page positions text in a way Weaver cannot edit."
     assert changed(page_with("0 0 9 9 re f", LETTERS, "")?, "pay", "day", PLAIN) == "This text is part of an image or a reusable graphic."
