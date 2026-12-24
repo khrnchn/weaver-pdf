@@ -155,7 +155,8 @@ pub fn write(level: [Edge], upright: [Edge], x: f64, y: f64, move page: Cell, ri
     }
     let width = std.f64.max(60.0, frame.width)
     if found == 1 {
-        if first.height >= 40.0 { return -1 }
+        // No letters fit between the lines of a double border.
+        if first.height >= 40.0 || first.height < 8.0 { return -1 }
         // Text taller than its cell would cross the lines around it.
         let fits = std.f64.max(6.0, std.f64.round(first.height * 0.75))
         if fits < size && first.width > first.height {
@@ -244,6 +245,8 @@ test "text shrinks to fit a low cell" {
     assert write(level, upright, 20.0, 105.0, page, -3.0, mut frame, mut size) == 0
     assert size == 9.0 && frame.width == 60.0 && frame.height > 10.7 && frame.height < 10.9
     assert (frame.y + frame.height / 2.0 - 106.0).abs() < 0.01
+    level[1].at = 105.0
+    assert write(level, upright, 20.0, 103.0, page, -3.0, mut frame, mut size) == -1 && size == 9.0
 }
 
 test "a tick on a double border keeps its size" {
