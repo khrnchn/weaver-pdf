@@ -295,9 +295,9 @@ pub struct ScanLine { x: f64, y: f64, to_x: f64, to_y: f64, height: f64, natural
 // Lay invisible text over a one-page file, so it can be searched and copied but looks the same.
 // Null if the page cannot take it.
 @export("weaver_scan")
-pub fn scan(page: [u8], text: [u8], lines: [ScanLine], mut count: u64) -> std.ffi.MutPtr<u8> needs { core.pdf.Heap } {
+pub fn scan(page: [u8], text: [u8], lines: [ScanLine], mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
     count = 0
-    try { core.pdf.give(add_hidden(page, text, lines)?, mut count) } catch { core.pdf.TextProblem { .. } => std.ffi.MutPtr.null() }
+    try { .Some(core.pdf.give(add_hidden(page, text, lines)?, mut count)) } catch { core.pdf.TextProblem { .. } => .None }
 }
 
 fn add_hidden(page: [u8], text: [u8], lines: [ScanLine]) -> std.bytes.Bytes fails { core.pdf.TextProblem } {
