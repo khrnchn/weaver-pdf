@@ -109,8 +109,12 @@ extension Reader {
                 let data = try PDFOutput(document, originals: plan.originals(in: source!)).data
                 // PDFKit forgives broken button entries, so read them the way other apps do.
                 let file = try PageFile(data)
+                let entries = file.resolve(file.objects[file.pages()[0]]?.head.dict?["Annots"])!.array!.compactMap { file.resolve($0)?.dict }
                 for button in document.page(at: 0)!.formWidgets where button.widgetFieldType == .button {
-                    let node = file.objects[file.button(at: button.bounds, page: file.pages()[0])!]!.head.dict!
+                    let node = entries.first {
+                        let rect = file.resolve($0["Rect"])!.array!.map { $0.number! }
+                        return abs(min(rect[0], rect[2]) - button.bounds.minX) < 0.5 && abs(min(rect[1], rect[3]) - button.bounds.minY) < 0.5
+                    }!
                     let on = button.buttonWidgetState == .onState
                     let looks = file.resolve(file.resolve(node["AP"])?.dict?["N"])?.dict ?? [:]
                     check(node["AS"]?.name == (on ? button.buttonWidgetStateString : "Off"), "\(step): \(button.fieldName!) is shown as \(node["AS"]?.source ?? "nothing")")

@@ -59,114 +59,59 @@ extension PDFAnnotation {
 }
 
 extension PDFDocument {
-    // Buttons sharing a name count as one field, so any chosen one is enough.
     var missingFields: [String] {
         let widgets = (0..<pageCount).flatMap { page(at: $0)?.formWidgets ?? [] }
-        let filled = Set(widgets.filter(\.isFilledField).map { $0.fieldName ?? "" })
-        var missing = [String]()
-        for widget in widgets where widget.isRequiredField {
-            let name = widget.fieldName ?? ""
-            if !filled.contains(name), !missing.contains(name) { missing.append(name) }
-        }
-        return missing
+        let (fields, text) = described(widgets.map { (0, $0) })
+        var rows = [UInt64](repeating: 0, count: fields.count)
+        let count = weaver_missing(fields, fields.count, text, text.count, &rows, rows.count)
+        guard blood_last_trap_code() == 0 else { return [] }
+        return rows.prefix(Int(count)).map { widgets[Int($0)].fieldName ?? "" }
     }
 
-    // PDFKit writes a changed checkbox or radio button as off, with a string where a name belongs and only one
-    // of its two drawings. Its own reader forgives that and others do not, so write those entries again.
-    // `originals` holds the untouched page behind each page, which still has both drawings.
+    // `originals` holds the untouched page behind each page.
     func exportData(_ options: [PDFDocumentWriteOption: Any] = [:], originals: [PDFPage] = []) -> Data? {
         guard let data = dataRepresentation(options: options) else { return nil }
-        let widgets = (0..<pageCount).map { page(at: $0)!.formWidgets }
+        let pages = (0..<pageCount).map { page(at: $0)! }
+        let widgets = pages.enumerated().flatMap { row, page in page.formWidgets.map { (row, $0) } }
         // Text boxes need a rewrite too: PDFKit leaves out the length of the fonts they embed.
-        let drawsText = (0..<pageCount).contains { page(at: $0)!.annotations.contains { $0.type == "FreeText" } }
-        guard drawsText || widgets.contains(where: { !$0.isEmpty }), var file = try? PageFile(data) else { return data }
-        file.joinFieldsToPages()
-        // PDFKit writes a text box's font and color as an escaped name. The format asks for a string.
-        for (number, object) in file.objects {
-            guard var node = object.head.dict, let look = node["DA"]?.name else { continue }
-            node["DA"] = .string(Array(("/" + look.replacingOccurrences(of: "#20", with: " ")).utf8))
-            file.objects[number]!.head = .dict(node)
-        }
-        for (row, number) in file.pages().enumerated() where widgets.indices.contains(row) {
-            var untouched: PageFile?
-            for button in widgets[row] where button.widgetFieldType == .button {
-                guard let entry = file.button(at: button.bounds, page: number), var node = file.objects[entry]?.head.dict else { continue }
-                let on = button.buttonWidgetState == .onState
-                let state = PDFNode.name(on ? button.buttonWidgetStateString : "Off")
-                let normal = file.resolve(node["AP"])?.dict?["N"]
-                if let drawing = normal?.ref, file.objects[drawing]?.stream != nil {
-                    if untouched == nil, originals.indices.contains(row) {
-                        _ = originals[row].annotations.count
-                        let single = PDFDocument()
-                        if let copy = originals[row].copy() as? PDFPage { single.insert(copy, at: 0) }
-                        untouched = single.dataRepresentation().flatMap { try? PageFile($0) }
-                    }
-                    var looks = [String: PDFNode]()
-                    if let untouched, let twin = untouched.button(at: button.bounds, page: untouched.page) {
-                        let drawings = untouched.resolve(untouched.resolve(untouched.objects[twin]?.head.dict?["AP"])?.dict?["N"])?.dict
-                        looks = (drawings ?? [:]).compactMapValues { $0.ref.map { .ref(file.add($0, from: untouched)) } }
-                    }
-                    looks[state.name!] = normal
-                    node["AP"] = .dict(["N": .dict(looks)])
-                }
-                node["AS"] = state
-                node["V"] = nil
-                // A group keeps its value on the shared parent. Otherwise each button repeats the group's value.
-                let group = widgets[row].filter { $0.widgetFieldType == .button && $0.fieldName == button.fieldName }
-                let value = PDFNode.name(group.first { $0.buttonWidgetState == .onState }?.buttonWidgetStateString ?? "Off")
-                if let parent = node["Parent"]?.ref, var field = file.objects[parent]?.head.dict, node["T"] == nil {
-                    field["V"] = value
-                    file.objects[parent]!.head = .dict(field)
-                } else { node["V"] = value }
-                file.objects[entry]!.head = .dict(node)
+        guard !widgets.isEmpty || pages.contains(where: { $0.annotations.contains { $0.type == "FreeText" } }) else { return data }
+        let (fields, text) = described(widgets.filter { $0.1.widgetFieldType == .button })
+        var singles = [UInt8](), sizes = [UInt64](repeating: 0, count: pageCount)
+        for gathered in [false, true] {
+            var state: UInt32 = 0, count: UInt64 = 0
+            let result = data.withUnsafeBytes {
+                weaver_fill($0.bindMemory(to: UInt8.self).baseAddress, $0.count, fields, fields.count, text, text.count,
+                            singles, singles.count, &sizes, sizes.count, gathered, &state, &count)
+            }
+            guard blood_last_trap_code() == 0 else { return nil }
+            if state == 2 { return data }
+            if state == 0 { return result.map { Data(bytesNoCopy: $0, count: Int(count), deallocator: .free) } }
+            for row in sizes.indices where sizes[row] > 0 {
+                sizes[row] = 0
+                guard originals.indices.contains(row) else { continue }
+                _ = originals[row].annotations.count
+                let single = PDFDocument()
+                if let copy = originals[row].copy() as? PDFPage { single.insert(copy, at: 0) }
+                guard let bytes = single.dataRepresentation() else { continue }
+                sizes[row] = UInt64(bytes.count)
+                singles += bytes
             }
         }
-        return file.data()
-    }
-}
-
-extension PageFile {
-    // For copied pages PDFKit lists duplicates of the widgets in the field tree, puts group flags on the buttons
-    // and asks readers to redraw everything. Point the tree at the widgets on the page instead.
-    mutating func joinFieldsToPages() {
-        guard let formNode = objects[root]?.head.dict?["AcroForm"], var form = resolve(formNode)?.dict else { return }
-        var shown = pages().flatMap { resolve(objects[$0]?.head.dict?["Annots"])?.array?.compactMap(\.ref) ?? [] }
-            .filter { objects[$0]?.head.dict?["Subtype"]?.name == "Widget" }
-        let onPage = Set(shown)
-        func own(_ number: Int) -> Int {
-            guard !onPage.contains(number), let copy = objects[number]?.head.dict, let rect = copy["Rect"]?.source else { return number }
-            guard let i = shown.firstIndex(where: { candidate in
-                let node = objects[candidate]?.head.dict
-                return node?["Rect"]?.source == rect && node?["T"]?.source == copy["T"]?.source && node?["Parent"]?.ref == copy["Parent"]?.ref
-            }) else { return number }
-            return shown.remove(at: i)
-        }
-        let fields = (resolve(form["Fields"])?.array?.compactMap(\.ref) ?? []).map { field -> Int in
-            guard var node = objects[field]?.head.dict, let kids = resolve(node["Kids"])?.array?.compactMap(\.ref) else { return own(field) }
-            let mine = kids.map(own)
-            node["Kids"] = .array(mine.map { .ref($0) })
-            if node["Ff"] == nil, let flags = mine.compactMap({ objects[$0]?.head.dict?["Ff"] }).first { node["Ff"] = flags }
-            objects[field]!.head = .dict(node)
-            return field
-        }
-        form["Fields"] = .array(fields.map { .ref($0) })
-        // The drawings PDFKit saved are current. Only a filled field without one still needs redrawing.
-        if onPage.allSatisfy({ objects[$0]?.head.dict?["AP"] != nil || objects[$0]?.head.dict?["V"] == nil }) { form["NeedAppearances"] = nil }
-        if let number = formNode.ref { objects[number]!.head = .dict(form) }
-        else {
-            var catalog = objects[root]!.head.dict!
-            catalog["AcroForm"] = .dict(form)
-            objects[root]!.head = .dict(catalog)
-        }
+        return nil
     }
 
-    func button(at bounds: CGRect, page: Int) -> Int? {
-        let entries = resolve(objects[page]?.head.dict?["Annots"])?.array?.compactMap(\.ref) ?? []
-        return entries.first { entry in
-            guard let node = objects[entry]?.head.dict, (node["FT"] ?? resolve(node["Parent"])?.dict?["FT"])?.name == "Btn",
-                  let rect = resolve(node["Rect"])?.array?.compactMap(\.number), rect.count == 4 else { return false }
-            return abs(min(rect[0], rect[2]) - bounds.minX) < 0.5 && abs(min(rect[1], rect[3]) - bounds.minY) < 0.5
+    // Rows and widgets as Blood reads them, with every name and state in one text.
+    private func described(_ widgets: [(Int, PDFAnnotation)]) -> ([core_Field], [UInt8]) {
+        var fields = [core_Field](), text = [UInt8]()
+        for (row, widget) in widgets {
+            // Blood compares bytes, so give letters with accents one form.
+            let name = widget.fieldName?.precomposedStringWithCanonicalMapping.utf8
+            let state = widget.widgetFieldType == .button ? widget.buttonWidgetStateString : ""
+            text += Array(name ?? "".utf8) + state.utf8
+            fields.append(core_Field(page: UInt64(row), x: widget.bounds.minX, y: widget.bounds.minY, name: name.map { Int64($0.count) } ?? -1,
+                                     state: UInt64(state.utf8.count), filled: widget.isFilledField, required: widget.isRequiredField))
         }
+        return (fields, text)
     }
 }
 

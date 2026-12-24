@@ -1,0 +1,423 @@
+namespace core
+
+// A form field as PDFKit shows it. `name` and `state` are lengths: each field's name and then its state follow
+// those of the field before it in one text. A field without a name has a length of -1.
+@repr(C) @derive(Copy)
+pub struct Field { page: u64, x: f64, y: f64, name: i64, state: u64, filled: bool, required: bool }
+
+// Where an entry of a page's annotation list is. `number` is its object.
+@derive(Copy)
+struct Button { x: f64, y: f64, number: u64 }
+
+// A widget on a page, by its place among them. Widgets with the same key look like copies of one another.
+struct Shown { place: u64, key: std.bytes.Bytes, number: u64 }
+
+// List the first required field of every name that nothing fills. Buttons sharing a name count as one field, so any
+// chosen one is enough. `rows` needs room for every field. Return how many were written to it.
+@export("weaver_missing")
+pub fn missing(fields: [Field], text: [u8], mut rows: [u64]) -> u64 {
+    let names: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    for field in fields {
+        let len = std.num.max(field.name, 0).to_u64()
+        names.push(text[at..(at + len)].to_vec())
+        at += len + field.state
+    }
+    let order = [i for i in 0..fields.len()]
+    order.sort_by { a, b => match std.bytes.cmp(names[a], names[b]) { .Equal => a.cmp(b), other => other } }
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < order.len() {
+        let name = names[order[i]]
+        let filled = false
+        let first = Option<u64>.None
+        while i < order.len() && std.bytes.eq(names[order[i]], name) {
+            let field = fields[order[i]]
+            if field.filled { filled = true }
+            if field.required && first is .None { first = .Some(order[i]) }
+            i += 1
+        }
+        if !filled && first is .Some(row) {
+            rows[count] = row
+            count += 1
+        }
+    }
+    std.slice.sort_u64(mut rows[..count])
+    count
+}
+
+// PDFKit writes a changed checkbox or radio button as off, with a string where a name belongs and only one of its
+// two drawings. Its own reader forgives that and others do not, so write those entries again.
+//
+// `fields` holds the buttons in page order. The untouched pages still have both drawings. `state` tells what came
+// of it: 0 for a finished file, 1 when the pages marked in `sizes` are needed first, 2 when the file cannot be read.
+// After 1, call again with `gathered` set, those pages one after another in `singles`, and their lengths in `sizes`,
+// with 0 for a page that is not available. An export may not return a null pointer, so that is an `Option`.
+@export("weaver_fill")
+pub fn fill(data: [u8], fields: [Field], text: [u8], singles: [u8], mut sizes: [u64], gathered: bool, mut state: u32, mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
+    count = 0
+    state = 0
+    try {
+        let file = core.pdf.parse(data)?
+        if rewrite(mut file, fields, text, singles, mut sizes, gathered)? { return .Some(core.pdf.give(file.data(), mut count)) }
+        state = 1
+    } catch { core.pdf.TextProblem { .. } => state = 2 }
+    .None
+}
+
+// False when untouched pages are needed first.
+fn rewrite(mut file: core.pdf.File, fields: [Field], text: [u8], singles: [u8], mut sizes: [u64], gathered: bool) -> bool fails { core.pdf.TextProblem } {
+    let pages = file.pages()?
+    let names: Vec<Option<Vec<u8>>> = []
+    let states: Vec<Vec<u8>> = []
+    let entries: Vec<Option<u64>> = []
+    let buttons: Vec<Button> = []
+    let at: u64 = 0
+    for i in 0..fields.len() {
+        let field = fields[i]
+        let middle = at + std.num.max(field.name, 0).to_u64()
+        names.push(if field.name < 0 { .None } else { .Some(text[at..middle].to_vec()) })
+        at = middle + field.state
+        states.push(if field.filled { text[middle..at].to_vec() } else { std.bytes.of_str("Off") })
+        if i == 0 || field.page != fields[i - 1].page {
+            buttons = if field.page < pages.len() { buttons_on(file, pages[field.page]) } else { [] }
+        }
+        let entry = button_at(buttons, field)
+        entries.push(entry)
+        if !gathered && entry is .Some(number) && lone_drawing(file, file.head(number)) is .Some(_) { sizes[field.page] = 1 }
+    }
+    if !gathered {
+        for size in sizes { if size > 0 { return false } }
+    }
+
+    join_fields(mut file, pages)
+    // PDFKit writes a text box's font and color as an escaped name. The format asks for a string.
+    for i in 0..file.objects.len() {
+        let head = file.objects[i].head
+        if file.get(head, "DA") is .Name(span) {
+            let look = std.bytes.Bytes.new()
+            look.push_byte('/')
+            let name = file.view(span)
+            let k: u64 = 0
+            while k < name.len() {
+                let blank = name[k] == '#' && k + 2 < name.len() && name[k + 1] == '2' && name[k + 2] == '0'
+                look.push_byte(if blank { ' ' } else { name[k] })
+                k += if blank { 3 } else { 1 }
+            }
+            let string = core.pdf.Node.String(file.text(look))
+            file.objects[i].head = file.set(head, "DA", string)
+        }
+    }
+
+    let untouched = Option<core.pdf.File>.None
+    let twins: Vec<Button> = []
+    let group: u64 = 0          // The first button on this page.
+    let row: u64 = 0            // Where this page's untouched copy starts in `singles`.
+    let start: u64 = 0
+    for i in 0..fields.len() {
+        let field = fields[i]
+        if i == 0 || field.page != fields[group].page {
+            group = i
+            while row < field.page {
+                start += sizes[row]
+                row += 1
+            }
+            untouched = .None
+            twins = []
+            if gathered && sizes[row] > 0 {
+                untouched = try { .Some(core.pdf.parse(singles[start..(start + sizes[row])])?) } catch { core.pdf.TextProblem { .. } => .None }
+                if untouched is .Some(single) { twins = buttons_on(single, single.page) }
+            }
+        }
+        let .Some(number) = entries[i] else { continue }
+        let node = file.head(number)
+        let state = core.pdf.Node.Name(file.text(states[i]))
+        if lone_drawing(file, node) is .Some(drawing) {
+            let looks: Vec<core.pdf.Entry> = []
+            if untouched is .Some(single) && button_at(twins, field) is .Some(twin) {
+                for pair in single.pairs(drawings(single, single.head(twin))) {
+                    if pair.value is .Ref(look) {
+                        let key = file.text(single.view(pair.key))
+                        looks.push(core.pdf.Entry { key, value: .Ref(file.add(look, single)) })
+                    }
+                }
+            }
+            if state is .Name(key) { looks.push(core.pdf.Entry { key, value: .Ref(drawing) }) }
+            let both = file.dict(mut looks)
+            node = file.set(node, "AP", file.set(.None, "N", both))
+        }
+        node = file.set(node, "AS", state)
+        node = file.set(node, "V", .None)
+        // A group keeps its value on the shared parent. Otherwise each button repeats the group's value.
+        let chosen = group
+        while chosen < fields.len() && fields[chosen].page == field.page && !(fields[chosen].filled && same(names[chosen], names[i])) { chosen += 1 }
+        if chosen == fields.len() || fields[chosen].page != field.page { chosen = i }
+        let value = core.pdf.Node.Name(file.text(states[chosen]))
+        let shared = false
+        if file.get(node, "T") is .None && file.get(node, "Parent") is .Ref(parent) && file.head(parent) is .Dict(_) {
+            file.put(parent, file.set(file.head(parent), "V", value))
+            shared = true
+        }
+        if !shared { node = file.set(node, "V", value) }
+        file.put(number, node)
+    }
+    true
+}
+
+fn same(a: Option<Vec<u8>>, b: Option<Vec<u8>>) -> bool {
+    if a is .Some(x) && b is .Some(y) { std.bytes.eq(x, y) } else { a is .None && b is .None }
+}
+
+// The drawings of a button by state, or a single drawing.
+fn drawings(file: core.pdf.File, node: core.pdf.Node) -> core.pdf.Node {
+    file.resolve(file.get(file.resolve(file.get(node, "AP")), "N"))
+}
+
+// The object of a button's drawing when it has one for all states.
+fn lone_drawing(file: core.pdf.File, node: core.pdf.Node) -> Option<u64> {
+    if file.get(file.resolve(file.get(node, "AP")), "N") is .Ref(number) && file.index(number) is .Some(i)
+        && file.objects[i].stream is .Some(_) { return .Some(number) }
+    .None
+}
+
+fn buttons_on(file: core.pdf.File, page: u64) -> Vec<Button> {
+    let result: Vec<Button> = []
+    for item in file.list(file.resolve(file.get(file.head(page), "Annots"))) {
+        let .Ref(number) = item else { continue }
+        let node = file.head(number)
+        let kind = file.get(node, "FT")
+        if kind is .None { kind = file.get(file.resolve(file.get(node, "Parent")), "FT") }
+        if !file.is_name(kind, "Btn") { continue }
+        let rect: Vec<f64> = []
+        for side in file.list(file.resolve(file.get(node, "Rect"))) { if side is .Number(value) { rect.push(value) } }
+        if rect.len() == 4 { result.push(Button { x: std.num.min(rect[0], rect[2]), y: std.num.min(rect[1], rect[3]), number }) }
+    }
+    result
+}
+
+fn button_at(buttons: [Button], field: Field) -> Option<u64> {
+    for button in buttons {
+        if (button.x - field.x).abs() < 0.5 && (button.y - field.y).abs() < 0.5 { return .Some(button.number) }
+    }
+    .None
+}
+
+// For copied pages PDFKit lists duplicates of the widgets in the field tree, puts group flags on the buttons and
+// asks readers to redraw everything. Point the tree at the widgets on the page instead.
+fn join_fields(mut file: core.pdf.File, pages: [u64]) {
+    let entry = file.get(file.head(file.root), "AcroForm")
+    let form = file.resolve(entry)
+    if !(form is .Dict(_)) { return }
+    // Widgets on a page, by index into `file.objects`, and what makes a duplicate match one.
+    let on_page = Vec.filled(file.objects.len(), false)
+    let shown: Vec<Shown> = []
+    let current = true
+    for page in pages {
+        for item in file.list(file.resolve(file.get(file.head(page), "Annots"))) {
+            let .Ref(number) = item else { continue }
+            let .Some(i) = file.index(number) else { continue }
+            let node = file.objects[i].head
+            if !file.is_name(file.get(node, "Subtype"), "Widget") { continue }
+            on_page[i] = true
+            if file.get(node, "AP") is .None && !(file.get(node, "V") is .None) { current = false }
+            if !(file.get(node, "Rect") is .None) { shown.push(Shown { place: shown.len(), key: identity(file, node), number }) }
+        }
+    }
+    shown.sort_by { a, b => match std.bytes.cmp(a.key, b.key) { .Equal => a.place.cmp(b.place), other => other } }
+    // How many widgets of each run with one key are used up, kept at the start of the run.
+    let taken = Vec.filled(shown.len(), 0u64)
+
+    let done = Vec.filled(file.objects.len(), false)
+    let fields: Vec<core.pdf.Node> = []
+    for item in file.list(file.resolve(file.get(form, "Fields"))).to_vec() {
+        let .Ref(field) = item else { continue }
+        let node = file.head(field)
+        let kids = file.resolve(file.get(node, "Kids"))
+        if !(kids is .Array(_)) {
+            fields.push(.Ref(own(file, field, on_page, shown, mut taken)))
+            continue
+        }
+        fields.push(.Ref(field))
+        // The same field listed again would change nothing.
+        let i = file.index(field) ?? 0
+        if done[i] { continue }
+        done[i] = true
+        let flags = file.get(node, "Ff")
+        let mine: Vec<core.pdf.Node> = []
+        for kid in file.list(kids) {
+            let .Ref(number) = kid else { continue }
+            let widget = own(file, number, on_page, shown, mut taken)
+            mine.push(.Ref(widget))
+            if flags is .None { flags = file.get(file.head(widget), "Ff") }
+        }
+        let list = file.array(mine)
+        node = file.set(node, "Kids", list)
+        file.objects[i].head = file.set(node, "Ff", flags)
+    }
+    let list = file.array(fields)
+    form = file.set(form, "Fields", list)
+    // The drawings PDFKit saved are current. Only a filled field without one still needs redrawing.
+    if current { form = file.set(form, "NeedAppearances", .None) }
+    if entry is .Ref(number) { file.put(number, form) } else {
+        file.put(file.root, file.set(file.head(file.root), "AcroForm", form))
+    }
+}
+
+// The widget on a page that a listed one is a copy of, or the listed one itself. Each is given out once.
+fn own(file: core.pdf.File, number: u64, on_page: [bool], shown: [Shown], mut taken: [u64]) -> u64 {
+    let .Some(i) = file.index(number) else { return number }
+    let node = file.objects[i].head
+    if on_page[i] || file.get(node, "Rect") is .None { return number }
+    let key = identity(file, node)
+    let first = std.slice.partition_point(shown) { other => std.bytes.cmp(other.key, key) is .Less }
+    if first == shown.len() { return number }
+    let at = first + taken[first]
+    if at >= shown.len() || !std.bytes.eq(shown[at].key, key) { return number }
+    taken[first] += 1
+    shown[at].number
+}
+
+// Copies of a widget share its place, name and parent.
+fn identity(file: core.pdf.File, node: core.pdf.Node) -> std.bytes.Bytes {
+    let key = std.bytes.Bytes.new()
+    file.push_node(mut key, file.get(node, "Rect"))
+    key.push_byte(0)
+    let name = file.get(node, "T")
+    if !(name is .None) { file.push_node(mut key, name) }
+    key.push_byte(0)
+    if file.get(node, "Parent") is .Ref(parent) { key.push_u64(parent) }
+    key
+}
+
+// A form like the ones PDFKit saves for copied pages: the field tree lists duplicates of the widgets.
+priv fn copied_form() -> Vec<u8> {
+    let objects: Vec<str> = [
+        "<</Type/Catalog/Pages 2 0 R/AcroForm<</NeedAppearances true/Fields[4 0 R 7 0 R 9 0 R 4 0 R]>>>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/Annots[8 0 R 5 0 R 6 0 R]>>",
+        "<</FT/Btn/T(Size)/V/Off/Kids[10 0 R 11 0 R]>>",
+        "<</Subtype/Widget/Parent 4 0 R/Ff 49152/Rect[10 10 28 28]/AS/Off/V(Small)/AP<</N 12 0 R>>>>",
+        "<</Subtype/Widget/Parent 4 0 R/Ff 49152/Rect[50 10 68 28]/AS/Off/AP<</N<</Large 12 0 R/Off 12 0 R>>>>>>",
+        "<</Subtype/Widget/FT/Btn/T(Agree)/Rect[10 50 28 68]>>",
+        "<</Subtype/Widget/FT/Btn/T(Agree)/Rect[28 68 10 50]/DA/#2FHelv#232012#2320Tf/AP<</N 12 0 R>>>>",
+        "<</FT/Tx/T(Lost)/Rect[0 0 1 1]>>",
+        "<</Parent 4 0 R/Rect[10 10 28 28]>>",
+        "<</Parent 4 0 R/Rect[50 10 68 28]>>",
+        "<</Type/XObject/Length 4>>\nstream\nq Q \nendstream",
+    ]
+    std.bytes.of_str(core.pdf.sample(objects, "<</Root 1 0 R>>"))
+}
+
+priv const WIDGETS: [Field; 3] = [
+    Field { page: 0, x: 10.0, y: 50.0, name: 5, state: 3, filled: true, required: false },
+    Field { page: 0, x: 10.2, y: 10.0, name: 4, state: 5, filled: true, required: false },
+    Field { page: 0, x: 50.0, y: 10.0, name: 4, state: 5, filled: false, required: false },
+]
+
+test "duplicates in the field tree give way to the widgets on the page" {
+    let file = core.pdf.parse(copied_form())?
+    let pages = file.pages()?
+    join_fields(mut file, pages)
+    let form = file.get(file.head(1), "AcroForm")
+    let fields = file.list(file.get(form, "Fields"))
+    // The turned rectangle is written differently, so that copy stays.
+    assert fields.len() == 4 && fields[0] is .Ref(4) && fields[1] is .Ref(7) && fields[2] is .Ref(9) && fields[3] is .Ref(4)
+    let kids = file.list(file.get(file.head(4), "Kids"))
+    assert kids.len() == 2 && kids[0] is .Ref(5) && kids[1] is .Ref(6)
+    assert core.pdf.whole(file.get(file.head(4), "Ff")) == .Some(49152)
+    // A filled widget without a drawing still needs one.
+    assert file.get(form, "NeedAppearances") is .None
+    file.put(6, file.set(file.set(file.head(6), "AP", .None), "V", .Number(1.0)))
+    file.put(1, file.set(file.head(1), "AcroForm", file.set(form, "NeedAppearances", .Number(1.0))))
+    join_fields(mut file, pages)
+    assert file.get(file.get(file.head(1), "AcroForm"), "NeedAppearances") is .Number(_)
+}
+
+test "copies that look alike are given out one by one" {
+    let widget = "<</Subtype/Widget/T(A)/Rect[0 0 9 9]>>"
+    let objects: Vec<str> = ["<</Pages 2 0 R/AcroForm 9 0 R>>", "<</Kids[3 0 R]>>", "<</Type/Page/Annots[4 0 R 5 0 R]>>", widget.clone(), widget.clone(),
+        widget.clone(), widget.clone(), widget.clone(), "<</Fields[6 0 R 7 0 R 8 0 R]>>"]
+    let file = core.pdf.parse(core.pdf.sample(objects, "<</Root 1 0 R>>"))?
+    let pages = file.pages()?
+    join_fields(mut file, pages)
+    let fields = file.list(file.get(file.head(9), "Fields"))
+    assert fields[0] is .Ref(4) && fields[1] is .Ref(5) && fields[2] is .Ref(8)
+}
+
+test "changed buttons get names, both drawings and one group value" {
+    let file = core.pdf.parse(copied_form())?
+    let sizes: Vec<u64> = [0]
+    let text = "AgreeYesSizeSmallSizeLarge"
+    assert !rewrite(mut file, WIDGETS, text, "", mut sizes, false)?
+    assert sizes[0] == 1
+    let single = core.pdf.sample(["<</Pages 2 0 R>>", "<</Kids[3 0 R]>>", "<</Type/Page/Annots[4 0 R 5 0 R]>>",
+        "<</FT/Btn/Rect[10 10 28 28]/AP 6 0 R>>", "<</FT/Btn/Rect[10 50 28 68]/AP<</N<</Yes 7 0 R/Off 8 0 R>>>>>>",
+        "<</N<</Small 7 0 R/Off 8 0 R>>>>", "<<>>\nstream\non\nendstream", "<<>>\nstream\noff\nendstream"], "<</Root 1 0 R>>")
+    sizes[0] = single.len()
+    assert rewrite(mut file, WIDGETS, text, single, mut sizes, true)?
+    let again = core.pdf.parse(file.data())?
+    let agree = again.head(8)
+    assert again.is_name(again.get(agree, "AS"), "Yes") && again.is_name(again.get(agree, "V"), "Yes")
+    let looks = drawings(again, agree)
+    assert again.pairs(looks).len() == 2 && again.get(looks, "Yes") is .Ref(12)
+    let off = again.decoded(again.get(looks, "Off"))?
+    assert std.bytes.eq(again.view(off), "off")
+    assert again.get(agree, "DA") is .String(_)
+    if again.get(agree, "DA") is .String(look) { assert std.bytes.eq(again.view(look), "//Helv 12 Tf") }
+    // The group value goes on the parent, and an unchanged button keeps its own drawings.
+    assert again.is_name(again.get(again.head(5), "AS"), "Small") && again.get(again.head(5), "V") is .None
+    assert again.is_name(again.get(again.head(6), "AS"), "Off") && again.get(drawings(again, again.head(6)), "Large") is .Ref(12)
+    assert again.is_name(again.get(again.head(4), "V"), "Small")
+}
+
+test "a page that is not available leaves one drawing" {
+    for single in ["", "damaged"] {
+        let file = core.pdf.parse(copied_form())?
+        let sizes: Vec<u64> = [single.len()]
+        assert rewrite(mut file, WIDGETS, "AgreeYesSizeSmallSizeLarge", single, mut sizes, true)?
+        assert file.pairs(drawings(file, file.head(8))).len() == 1
+    }
+}
+
+test "export reports finished, waiting and unreadable files" {
+    provide { core.pdf.Heap } {
+        let state: u32 = 9
+        let count: u64 = 9
+        let sizes: Vec<u64> = [0]
+        let text = "AgreeYesSizeSmallSizeLarge"
+        assert fill("%PDF", WIDGETS, text, "", mut sizes, false, mut state, mut count) is .None && state == 2
+        assert fill(copied_form(), WIDGETS, text, "", mut sizes, false, mut state, mut count) is .None && state == 1 && count == 0
+        sizes[0] = 0
+        assert fill(copied_form(), WIDGETS, text, "", mut sizes, true, mut state, mut count) is .Some(_) && state == 0 && count > 100
+    }
+}
+
+test "no damage makes an export trap" {
+    let good = copied_form()
+    let text = "AgreeYesSizeSmallSizeLarge"
+    let survived: u64 = 0
+    for at in 0..good.len() {
+        for byte in b"(<[>]/%19 \xFF" {
+            let bad = good.clone()
+            bad[at] = byte
+            let sizes: Vec<u64> = [bad.len()]
+            let done = try {
+                let file = core.pdf.parse(bad)?
+                rewrite(mut file, WIDGETS, text, bad, mut sizes, true)?
+            } catch { core.pdf.TextProblem { .. } => false }
+            if done { survived += 1 }
+        }
+    }
+    assert survived > 0 && survived < good.len() * 11
+}
+
+test "required names count once and any filled one is enough" {
+    let field = Field { page: 0, x: 0.0, y: 0.0, name: 1, state: 0, filled: false, required: true }
+    let fields: Vec<Field> = [field, Field { required: false, ..field }, Field { filled: true, ..field }, field, Field { name: -1, ..field },
+        Field { name: 0, ..field }, Field { state: 2, ..field }]
+    let rows: Vec<u64> = [9, 9, 9, 9, 9, 9, 9]
+    // Names Z, B, A, A, none, empty and B.
+    assert missing(fields, "ZBAABxx", mut rows) == 3
+    assert rows[0] == 0 && rows[1] == 4 && rows[2] == 6
+    assert missing(fields[..0], "", mut rows) == 0
+}
