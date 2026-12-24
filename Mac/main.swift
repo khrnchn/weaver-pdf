@@ -211,6 +211,7 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
 }
 
 let app = NSApplication.shared
+if arguments == ["--build-icon"] { try buildIcon(); exit(0) }
 let reader = Reader()
 app.setActivationPolicy(.regular)
 app.delegate = reader

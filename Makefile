@@ -1,12 +1,18 @@
 APP := .build/Weaver.app/Contents
 BIN := $(APP)/MacOS/Weaver
-.PHONY: build run test
+export MACOSX_DEPLOYMENT_TARGET := 15.0
+.PHONY: build run test dmg
 build: $(BIN)
-$(BIN): core/*.blood Mac/*.swift Makefile Mac/Info.plist
-	mkdir -p $(APP)/MacOS
+$(BIN): LICENSE core/*.blood Mac/*.swift Makefile Mac/Info.plist
+	mkdir -p $(APP)/MacOS $(APP)/Resources .build/Weaver.iconset
 	cd core && ../.tools/blood build core.edit --emit staticlib -o ../.build/libcore.a --emit-header ../.build/core.h
-	swiftc -import-objc-header .build/core.h Mac/*.swift .build/libcore.a -o $(BIN)
+	swiftc -target arm64-apple-macosx15.0 -import-objc-header .build/core.h Mac/*.swift .build/libcore.a -o $(BIN)
 	cp Mac/Info.plist $(APP)/
+	mkdir -p $(APP)/Resources/Blood
+	cp LICENSE $(APP)/Resources/
+	cp .tools/LICENSE .tools/THIRD-PARTY-NOTICES.md .tools/UNICODE-LICENSE.txt $(APP)/Resources/Blood/
+	$(BIN) --build-icon
+	iconutil -c icns .build/Weaver.iconset -o $(APP)/Resources/Weaver.icns
 	codesign --force --sign - .build/Weaver.app
 run: build
 	open .build/Weaver.app
@@ -14,3 +20,10 @@ test: build
 	cd core && ../.tools/blood check && ../.tools/blood lint && ../.tools/blood test
 	$(BIN) --self-test
 	$(BIN) --ui-test
+
+dmg: test
+	codesign --verify --deep --strict .build/Weaver.app
+	mkdir -p .build/package
+	ditto .build/Weaver.app .build/package/Weaver.app
+	hdiutil create -ov -format UDZO -volname "Weaver PDF" -srcfolder .build/package .build/Weaver.dmg
+	hdiutil verify .build/Weaver.dmg
