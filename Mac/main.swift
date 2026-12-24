@@ -119,7 +119,8 @@ final class Reader: NSObject, NSWindowDelegate {
                                        #selector(highlight): .highlight, #selector(underline): .underline,
                                        #selector(strikeout): .strikeout, #selector(note): .note, #selector(penTool): .pen,
                                        #selector(boxTool): .box, #selector(sign): .sign, #selector(tick): .tick,
-                                       #selector(cross): .cross, #selector(dateTool): .date, #selector(redact): .redact]
+                                       #selector(cross): .cross, #selector(dateTool): .date, #selector(redact): .redact,
+                                       #selector(arrowTool): .arrow, #selector(lineTool): .line]
         let modes: [Selector: Bool] = [#selector(toggleRail): showRail, #selector(find): finding,
                                        #selector(fit): fitMode == .page, #selector(fitWidth): fitMode == .width]
         for (action, button) in buttons {
@@ -182,9 +183,9 @@ final class Reader: NSObject, NSWindowDelegate {
     func read(_ url: URL) -> PDFDocument? {
         // Finder and drops can still get here while a sheet shows progress.
         guard progressSheet == nil else { NSSound.beep(); return nil }
-        guard let pdf = PDFDocument(url: url) else { warn("Choose a readable PDF."); return nil }
+        guard let pdf = PDFDocument(url: url) else { warn("“\(url.lastPathComponent)” is empty, damaged or not a PDF."); return nil }
         guard unlock(pdf, url.lastPathComponent) else { return nil }
-        guard pdf.pageCount > 0 else { warn("Choose a readable PDF."); return nil }
+        guard pdf.pageCount > 0 else { warn("“\(url.lastPathComponent)” is empty, damaged or not a PDF."); return nil }
         return pdf
     }
 
@@ -406,6 +407,9 @@ app.setActivationPolicy(.regular)
 app.delegate = desk
 if arguments.first == "--ui-test" {
     desk.prepare()
+    // Nothing a test does may reach the recovery copies of the person running it.
+    desk.readers[0].drafts?.invalidate()
+    desk.readers[0].recoveryFolder = FileManager.default.temporaryDirectory.appendingPathComponent("weaver-test-\(getpid())")
     desk.readers[0].uiTest(arguments.dropFirst().first)
     exit(0)
 }

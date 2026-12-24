@@ -24,6 +24,7 @@ struct Markup: Equatable {
     var turn = 0                   // Page rotation when the text was added.
     var cells = 0                  // Character boxes the text is spread across, or 0.
     var lines = [CGRect]()         // One per highlighted, underlined or struck line.
+    var numbers = false            // A page number, replaced when the pages are numbered again.
     var strokes = [[CGPoint]]()    // Normalized to rect, so resizing scales the ink.
     var picture: CGImage?          // An image, or a signature that was typed or photographed.
 

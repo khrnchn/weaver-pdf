@@ -15,6 +15,8 @@ extension Reader {
     @objc func textTool() { use(.text) }
     @objc func editTool() { use(.edit) }
     @objc func penTool() { use(.pen) }
+    @objc func arrowTool() { use(.arrow) }
+    @objc func lineTool() { use(.line) }
     @objc func boxTool() { use(.box) }
     @objc func note() { use(.note) }
     @objc func highlight() { textMark(.highlight, .highlight) }
