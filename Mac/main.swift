@@ -1,5 +1,6 @@
 import PDFKit
 let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments.first == "--cli" || arguments.first == "--mcp" { runAutomation(arguments) }
 if arguments == ["--self-test"] { try selfTest(); try utilityTests(); exit(0) }
 
 final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {

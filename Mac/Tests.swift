@@ -207,4 +207,27 @@ func utilityTests() throws {
         print("PASS: refused larger compressed output, no reduction for this image")
     }
     print("PASS: image import and overwrite guard")
+    let target = directory.appendingPathComponent("extracted.pdf")
+    let args = ["extract", "--output", target.path, "--pages", "1", output.path]
+    _ = try Operation(args).run()
+    precondition(PDFDocument(url: target)?.pageCount == 1)
+    for invalid in [args, ["extract", "--output", directory.appendingPathComponent("bad.pdf").path,
+                          "--pages", "0", output.path], ["combine", output.path]] {
+        do {
+            _ = try Operation(invalid).run()
+            preconditionFailure("Invalid CLI input accepted")
+        } catch {}
+    }
+    func call(_ name: String) -> Bool {
+        let request = """
+        {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"weaver_pdf","arguments":{"operation":"rotate","inputs":["extracted.pdf"],"pages":[1],"output":"\(name)"}}}
+        """
+        let reply = LocalServer.respond(request, directory: directory)!
+        let result = reply["result"] as! LocalServer.JSON
+        return result["isError"] as? Bool != true
+    }
+    precondition(call("rotated.pdf") && !call("rotated.pdf") && !call("../outside.pdf"))
+    let rotated = PDFDocument(url: directory.appendingPathComponent("rotated.pdf"))!
+    precondition(rotated.page(at: 0)!.rotation == 90)
+    print("PASS: CLI and MCP operations, invalid pages, path limits and existing outputs")
 }
