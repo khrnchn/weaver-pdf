@@ -102,10 +102,24 @@ extension Reader {
             entries["Contents"] = .ref(first + 2)
             file.objects[page]!.head = .dict(entries)
         }
-        let shared = PDFDocument(data: file.data())!
+        var bytes = Data("%PDF-1.7\n".utf8), table = ""
+        let last = file.objects.keys.max()!
+        for number in 1...last {
+            let object = file.objects[number]
+            table += String(format: "%010d 00000 n \n", object == nil ? 0 : bytes.count)
+            guard let object else { continue }
+            var head = object.head
+            if let stream = object.stream { head = .dict(head.dict!.merging(["Length": .number(Double(stream.count))]) { $1 }) }
+            bytes += Data("\(number) 0 obj\n\(head.source)\n".utf8)
+            if let stream = object.stream { bytes += Data("stream\n".utf8) + stream + Data("\nendstream\n".utf8) }
+            bytes += Data("endobj\n".utf8)
+        }
+        let start = bytes.count
+        bytes += Data("xref\n0 \(last + 1)\n0000000000 65535 f \n\(table)trailer\n<</Size \(last + 1)/Root \(file.root) 0 R>>\nstartxref\n\(start)\n%%EOF\n".utf8)
+        let shared = PDFDocument(data: bytes)!
         check(shared.page(at: 0)!.string == "ABC" && shared.page(at: 1)!.string == "DEF", "the test file reads \(shared.string ?? "nothing")")
         load(shared, URL(fileURLWithPath: "Shared.pdf"))
-        run(file.data().count / 3)
+        run(bytes.count / 3)
         finish()
         if case let .success(done)? = result {
             let saved = PDFDocument(data: done.output.data)!

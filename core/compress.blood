@@ -118,57 +118,6 @@ pub fn kept_text(before: [u8], after: [u8]) -> bool {
     at == letters[0].len() && (hidden || !gained)
 }
 
-const MAPS: str = "This font's text map cannot be read."
-
-// Read which text each code of a font stands for, as UTF-16 bytes, from its ToUnicode map.
-fn text_map(mut file: core.pdf.File, font: core.pdf.Node) -> std.Map<u32, Vec<u8>> fails { core.pdf.TextProblem } {
-    let result: std.Map<u32, Vec<u8>> = std.Map.new()
-    let data = file.decoded(file.get(font, "ToUnicode"))?
-    let lexer = core.pdf.Lexer { at: data.start, end: data.start + data.len }
-    let kind: u64 = 0
-    let given: Vec<core.pdf.Node> = []
-    let steps: u64 = 0
-    while true {
-        let item = file.next(mut lexer)?
-        if item is .None { break }
-        if item is .Word(_) {
-            kind = if file.is_word(item, "beginbfchar") { 2 } else if file.is_word(item, "beginbfrange") { 3 } else { 0 }
-            given.clear()
-        }
-        if kind == 0 || item is .Word(_) { continue }
-        given.push(item)
-        if given.len() < kind { continue }
-        let codes: [u64; 2] = [0, 0]
-        for i in 0..2 {
-            let .String(span) = given[if kind == 2 { 0 } else { i }] else { fail core.pdf.TextProblem { reason: MAPS } }
-            if span.len == 0 || span.len > 2 { fail core.pdf.TextProblem { reason: MAPS } }
-            for byte in file.view(span) { codes[i] = codes[i] * 256 + byte.to_u64() }
-        }
-        let list = file.list(item)
-        let code = codes[0]
-        while code <= codes[1] {
-            // Overlapping ranges could otherwise repeat this for hours.
-            steps += 1
-            if steps > 262_144 { fail core.pdf.TextProblem { reason: MAPS } }
-            let step = code - codes[0]
-            let whole = item is .String(_)
-            if !whole && step >= list.len() { break }
-            if (if whole { item } else { list[step] }) is .String(span) && span.len > 1 {
-                let text = file.view(span).to_vec()
-                let last = text[span.len - 2].to_u64() * 256 + text[span.len - 1].to_u64() + (if whole { step } else { 0 })
-                if last < 65536 {
-                    text[span.len - 2] = (last / 256).to_u8()
-                    text[span.len - 1] = (last % 256).to_u8()
-                    result.insert(code.to_u32(), move text)
-                }
-            }
-            code += 1
-        }
-        given.clear()
-    }
-    result
-}
-
 // The name of an embedded font without the tag of its subset. Quartz names its output after this one.
 fn plain_name(file: core.pdf.File, font: core.pdf.Node) -> [u8] {
     let parts = file.list(file.resolve(file.get(font, "DescendantFonts")))
@@ -185,56 +134,63 @@ fn plain_name(file: core.pdf.File, font: core.pdf.Node) -> [u8] {
 fn restore_text(before: [u8], after: [u8]) -> std.bytes.Bytes fails { core.pdf.TextProblem } {
     let old = core.pdf.parse(before)?
     let new = core.pdf.parse(after)?
-    let sources: Vec<(u64, std.Map<u32, Vec<u8>>)> = []
+    let none = core.pdf.Span { start: 0, len: 0 }
+    // Thousands of fonts could share one large map, so stop at a limit.
+    let spent: u64 = 0
+    let sources: Vec<(u64, core.text.Font)> = []
     for i in 0..old.objects.len() {
-        let font = old.objects[i].head
-        if !old.is_name(old.get(font, "Encoding"), "Identity-H") || old.get(font, "ToUnicode") is .None { continue }
-        // Without its map a font has no text to lose.
-        let map = text_map(mut old, font) catch { core.pdf.TextProblem { .. } => continue }
-        sources.push((i, move map))
+        let node = old.objects[i].head
+        if !old.is_name(old.get(node, "Encoding"), "Identity-H") || old.get(node, "ToUnicode") is .None { continue }
+        let font = core.text.read_font(mut old, none, node, mut spent)?
+        spent += font.text.len()
+        if spent > core.text.MAX_CODES { fail core.pdf.TextProblem { reason: core.text.STRUCTURE } }
+        sources.push((i, move font))
     }
     let count = new.objects.len()
     let next = if count == 0 { 1 } else { new.objects[count - 1].number + 1 }
     for i in 0..count {
-        let font = new.objects[i].head
-        if !new.is_name(new.get(font, "Encoding"), "Identity-H") { continue }
-        let own = text_map(mut new, font) catch { core.pdf.TextProblem { .. } => std.Map.new() }
-        let found: std.Map<u32, Vec<u8>> = std.Map.new()
+        let node = new.objects[i].head
+        if !new.is_name(new.get(node, "Encoding"), "Identity-H") { continue }
+        let font = core.text.read_font(mut new, none, node, mut spent)?
+        // UTF-8 by code. A blank entry has no text yet, and a code in doubt is never filled.
+        let found = [new.view(text).to_vec() for text in font.text]
+        let doubt: Vec<u64> = []
+        let name = plain_name(new, node)
         for source in sources {
-            let name = plain_name(new, font)
             if name.len() == 0 || !std.bytes.eq(plain_name(old, old.objects[source.0].head), name) { continue }
-            // Different fonts can share a name, and then their maps disagree.
+            let map = source.1.text.view_of()
+            spent += map.len()
+            if spent > core.text.MAX_CODES { fail core.pdf.TextProblem { reason: core.text.STRUCTURE } }
+            // Different fonts can share a name, and then their maps disagree. One subset may call its space a tab.
             let other = false
-            for code in source.1.keys_view() {
-                let mine = own.lookup(code) ?? []
-                let theirs = source.1.lookup(code) ?? []
-                // One subset may call its space a tab.
-                let spaces = mine.len() == 2 && theirs.len() == 2 && mine[0] == 0 && theirs[0] == 0 && blank(mine[1].to_u32()) && blank(theirs[1].to_u32())
-                if mine.len() > 0 && mine != theirs && !spaces { other = true }
+            for code in 0..std.num.min(map.len(), font.text.len()) {
+                let mine = new.view(font.text[code])
+                let theirs = old.view(map[code])
+                if mine.len() > 0 && theirs.len() > 0 && !std.bytes.eq(mine, theirs)
+                    && (core.text.is_visible(mine) || core.text.is_visible(theirs)) { other = true }
             }
             if other { continue }
-            for code in source.1.keys_view() {
-                if own.contains(code) { continue }
-                let text = source.1.lookup(code) ?? []
-                // An empty text marks a code that is still in doubt.
-                let same = found.lookup(code) ?? text
-                if same != text { text = [] }
-                found.insert(code, move text)
+            while found.len() < map.len() { found.push([]) }
+            for code in 0..map.len() {
+                let text = old.view(map[code])
+                if text.len() == 0 { continue }
+                if found[code].len() == 0 { found[code] = text.to_vec() } else if !std.bytes.eq(found[code], text) && core.text.is_visible(text) {
+                    doubt.push(code)
+                }
             }
         }
-        for code in own.keys_view() { found.insert(code, own.lookup(code) ?? []) }
-        let codes = [code for code in found.keys() if (found.lookup(code) ?? []).len() > 0]
+        for code in doubt { if code >= font.text.len() || font.text[code].len == 0 { found[code] = [] } }
+        let codes = [code for code in 0..found.len() if found[code].len() > 0]
         if codes.len() == 0 { continue }
-        codes.sort()
         let out = std.bytes.Bytes.new()
         out.push_str("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /Weaver def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n")
         for k in 0..codes.len() {
             // A block holds at most 100 codes.
             if k % 100 == 0 { out.push_str("${std.num.min(codes.len() - k, 100)} beginbfchar\n") }
             out.push_byte('<')
-            out.push_hex(codes[k].to_u64(), 4, .Upper)
+            out.push_hex(codes[k], 4, .Upper)
             out.push_str("> <")
-            for byte in found.lookup(codes[k]) ?? [] { out.push_hex(byte.to_u64(), 2, .Upper) }
+            for unit in std.utf16.utf8_to_utf16(std.text.from_utf8_lossy(found[codes[k]])) { out.push_hex(unit.to_u64(), 4, .Upper) }
             out.push_str(">\n")
             if k % 100 == 99 || k + 1 == codes.len() { out.push_str("endbfchar\n") }
         }
@@ -245,7 +201,7 @@ fn restore_text(before: [u8], after: [u8]) -> std.bytes.Bytes fails { core.pdf.T
         let stream = new.text(packed)
         let number = next + (new.objects.len() - count)
         new.objects.push(core.pdf.Object { number, head, stream: .Some(stream) })
-        let mapped = new.set(font, "ToUnicode", .Ref(number))
+        let mapped = new.set(node, "ToUnicode", .Ref(number))
         new.objects[i].head = mapped
     }
     new.data()
@@ -386,6 +342,7 @@ priv fn fonts(list: Vec<(str, str)>) -> Vec<u8> {
     for i in 0..list.len() {
         let map = 3 + i * 2
         let font = file.set(.None, "Encoding", .Name(file.text("Identity-H")))
+        font = file.set(font, "Subtype", .Name(file.text("Type0")))
         let descriptor = file.set(.None, "FontName", .Name(file.text(list[i].0)))
         let part = file.set(.None, "FontDescriptor", descriptor)
         font = file.set(font, "DescendantFonts", file.array([part]))
@@ -398,10 +355,11 @@ priv fn fonts(list: Vec<(str, str)>) -> Vec<u8> {
 }
 
 // The text of one code in the first font.
-priv fn meaning(data: [u8], code: u32) -> Vec<u8> fails { core.pdf.TextProblem } {
+priv fn meaning(data: [u8], code: u64) -> str fails { core.pdf.TextProblem } {
     let file = core.pdf.parse(data)?
-    let map = text_map(mut file, file.objects[1].head)?
-    map.lookup(code) ?? []
+    let spent: u64 = 0
+    let font = core.text.read_font(mut file, core.pdf.Span { start: 0, len: 0 }, file.objects[1].head, mut spent)?
+    if code < font.text.len() { std.text.from_utf8_lossy(file.view(font.text[code])) } else { "" }
 }
 
 test "merged fonts get the text of every subset back" {
@@ -414,8 +372,7 @@ test "merged fonts get the text of every subset back" {
     ])
     let after = fonts([("AAAAAB+Lato", "2 beginbfrange <0001> <0001> <0041> <00FF> <0100> <53C9> endbfrange")])
     let kept = restore_text(before, after)?
-    let expected: Vec<(u32, Vec<u8>)> = [(1, [0, 0x41]), (2, [0, 0x42]), (5, [0, 0x66, 0, 0x69]), (6, [0xD8, 0x3D, 0xDE, 0]),
-        (7, []), (8, []), (0xFF, [0x53, 0xC9]), (0x100, [0x53, 0xCA])]
+    let expected: Vec<(u64, str)> = [(1, "A"), (2, "B"), (5, "fi"), (6, "\u{1F600}"), (7, ""), (8, ""), (0xFF, "\u{53C9}"), (0x100, "\u{53CA}")]
     for pair in expected { assert meaning(kept.view_of(), pair.0)? == pair.1 }
     // Its reader skips a range across a multiple of 256, so none is left.
     let file = core.pdf.parse(kept.view_of())?
@@ -423,21 +380,16 @@ test "merged fonts get the text of every subset back" {
     assert std.bytes.rfind(file.view(map), "beginbfrange").is_none()
 }
 
-test "subsets that disagree on a code leave it out, and bad maps are refused" {
+test "subsets that disagree on a code leave it out, and huge maps are refused" {
     let before = fonts([("ABCDEF+Lato", "1 beginbfchar <0002> <0042> endbfchar"), ("GHIJKL+Lato", "1 beginbfchar <0002> <0043> endbfchar"),
         ("MNOPQR+Lato", "2 beginbfchar <0001> <0009> <0003> <0044> endbfchar")])
     let after = fonts([("AAAAAB+Lato", "1 beginbfchar <0001> <0020> endbfchar")])
     let kept = restore_text(before, after)?
-    assert meaning(kept.view_of(), 2)?.len() == 0
-    assert meaning(kept.view_of(), 3)? == [0, 0x44]
-    let many = "9 beginbfrange "
-    for _ in 0..9 { many.push("<0000> <FFFF> <0041> ") }
-    for bad in [many.clone(), "1 beginbfchar 5 <0041>", "1 beginbfchar <000001> <0041>", "1 beginbfchar <> <0041>"] {
-        assert (try meaning(fonts([("Lato", bad.clone())]), 1)).is_err()
-    }
-    assert meaning(fonts([("Lato", "1 beginbfrange <0005> <0001> <0041> <0001> <0009> [<0041>")]), 2)?.len() == 0
+    assert meaning(kept.view_of(), 1)? == " " && meaning(kept.view_of(), 2)? == "" && meaning(kept.view_of(), 3)? == "D"
+    let heavy = [("Lato", "1 beginbfrange <0000> <FFFF> <0000> endbfrange") for _ in 0..40]
+    assert (try restore_text(fonts(heavy), after)).is_err()
     let count: u64 = 5
-    provide { core.pdf.Heap } { assert restored(before, "not a file", mut count) is .None && count == 0 }
+    provide { core.pdf.Heap } { assert restored(before, "not a file", mut count).is_none() && count == 0 }
 }
 
 test "gentle settings first, then the smallest size" {
