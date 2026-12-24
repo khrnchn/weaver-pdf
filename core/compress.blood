@@ -87,9 +87,9 @@ pub fn size_limit(text: [u8]) -> i64 {
     while at < end && blank(words[at]) { at = at + 1 }
     let mb = end - at == 2 && words[at] == 'm' && words[at + 1] == 'b'
     let kb = end - at == 2 && words[at] == 'k' && words[at + 1] == 'b'
-    if at == end || mb { return (number * 1000000.0).to_i64() }
-    if kb { return (number * 1000.0).to_i64() }
-    -1
+    if at < end && !mb && !kb { return -1 }
+    let bytes = (number * (if kb { 1000.0 } else { 1000000.0 })).to_i64()
+    if bytes > 0 { bytes } else { -1 }
 }
 
 // Whether a page kept its letters through compression, going by the text read before and after.
@@ -360,7 +360,8 @@ test "typed sizes" {
     assert size_limit(std.bytes.of_str("500 \u{212A}B")) == 500000
     assert size_limit(std.bytes.of_str("\u{FF15}")) == 5000000
     assert size_limit(std.bytes.of_str("\n5")) == 5000000
-    for bad in ["Balanced", "0", "-3 MB", "abc", "", ".", "5\n", "2,5", "1 2", "1e", "1emb", "5e400", "100000", "inf", "0x10", "5 m b"] {
+    assert size_limit(std.bytes.of_str("0.000001")) == 1
+    for bad in ["Balanced", "0", "0.0000001", "0.0009 KB", "1e-300", "-3 MB", "abc", "", ".", "5\n", "2,5", "1 2", "1e", "1emb", "5e400", "100000", "inf", "0x10", "5 m b"] {
         assert size_limit(std.bytes.of_str(bad)) == -1
     }
 }
