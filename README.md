@@ -133,6 +133,7 @@ Weaver's logic is written in [Blood](https://github.com/anomalyco/blood) and bui
 | `core/lib.blood` | Page order, rotation, extraction and ink |
 | `core/state.blood` | Which commands are available, window layout, bookmark targets and scan text |
 | `core/compress.blood` | Size limits and finding changed areas |
+| `core/cutout.blood` | Cuts a photographed signature out of its paper |
 | `core/automation.blood` | The command line and the stdio server |
 
 To edit text, PDFKit first rewrites the page into a regular form. Weaver changes only the affected text operators, and keeps the result only if the page gained and lost exactly the letters you asked for. The app, command line and stdio server share the page plan and export checks.
