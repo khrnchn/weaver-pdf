@@ -79,6 +79,9 @@ final class Desk: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for url in panel.urls { _ = open(url) }
     }
 
+    // The + beside the tabs.
+    @objc func newWindowForTab(_ sender: Any?) { choose() }
+
     // Finder can deliver files before the first window exists.
     func application(_ application: NSApplication, open urls: [URL]) {
         let files = urls.filter(\.isFileURL)
