@@ -1,0 +1,410 @@
+namespace core.lock
+
+// Encrypts a file with a password: AES-256, PDF 2.0's standard security handler with V 5 and R 6 (ISO 32000-2, 7.6).
+//
+// Names and numbers are never encrypted on their own, and a ticked box is a name. So every object that may go into
+// an object stream does, since those are encrypted whole. Outside them are only streams and the catalog, which
+// some readers cannot find inside one.
+
+const LOCKED: u32 = 0
+const NO_PASSWORD: u32 = 1
+const ALREADY_LOCKED: u32 = 2
+const FAILED: u32 = 3
+
+const MAX_PASSWORD: u64 = 127
+const GROUP: u64 = 100
+const ZERO: [u8; 16] = [0; 16]
+
+extern service Cipher {
+    fn crypt(operation: u32, algorithm: u32, options: u32, @ptr key: [u8], key_size: u64, @ptr iv: [u8], @ptr data: [u8], size: u64,
+             @ptr mut out: [u8], room: u64, @ptr mut moved: [u64]) -> i32 = "CCCrypt"
+}
+
+// Adds `data` to `out`, encrypted with AES in CBC mode. Without padding, `data` must fill whole blocks.
+fn encrypt(mut out: std.bytes.Bytes, key: [u8], iv: [u8], data: [u8], padded: bool) needs { Cipher } fails { core.pdf.TextProblem } {
+    let start = out.len()
+    let size = if padded { data.len() / 16 * 16 + 16 } else { data.len() }
+    out.resize(start + size, 0)
+    let moved: [u64; 1] = [0]
+    let status = Cipher.crypt(0, 0, if padded { 1 } else { 0 }, key, key.len(), iv, data, data.len(), mut out.slice_mut(start, start + size), size, mut moved)
+    if status != 0 || moved[0] != size { fail core.pdf.TextProblem { reason: core.pdf.STRUCTURE } }
+}
+
+struct Secret {
+    key: [u8]
+    seed: [u8]
+    used: u64 = 0
+}
+
+// 16 bytes that never repeat and cannot be guessed. They may be public, and say nothing about the seed.
+fn Secret.fresh(mut secret: Secret) -> Vec<u8> {
+    let counter = std.bytes.Bytes.new()
+    counter.push_u64_be(secret.used)
+    secret.used += 1
+    std.crypto.hmac_sha256(secret.seed, counter.view_of())[..16].to_vec()
+}
+
+fn Secret.seal(mut secret: Secret, mut out: std.bytes.Bytes, data: [u8]) needs { Cipher } fails { core.pdf.TextProblem } {
+    let iv = secret.fresh()
+    out.push_bytes(iv)
+    encrypt(mut out, secret.key, iv, data, true)?
+}
+
+// Algorithm 2.B. `user` is the finished U entry when hashing an owner password, or else empty.
+fn hash(password: [u8], salt: [u8], user: [u8]) -> Vec<u8> needs { Cipher } fails { core.pdf.TextProblem } {
+    let first = std.bytes.Bytes.new()
+    first.push_bytes(password)
+    first.push_bytes(salt)
+    first.push_bytes(user)
+    let k = std.crypto.sha256(first.view_of()).to_vec()
+    let round: u64 = 0
+    while true {
+        let block = std.bytes.Bytes.new()
+        for _ in 0..64 {
+            block.push_bytes(password)
+            block.push_bytes(k)
+            block.push_bytes(user)
+        }
+        let e = std.bytes.Bytes.new()
+        encrypt(mut e, k[..16], k[16..32], block.view_of(), false)?
+        // 256 leaves 1 when divided by 3, so the sum of the bytes has the remainder of the whole number.
+        let sum: u64 = 0
+        for byte in e.view_of()[..16] { sum += byte.to_u64() }
+        k = match sum % 3 {
+            0 => std.crypto.sha256(e.view_of()).to_vec(),
+            1 => std.crypto.sha384(e.view_of()).to_vec(),
+            _ => std.crypto.sha512(e.view_of()).to_vec(),
+        }
+        round += 1
+        if round >= 64 && e.byte(e.len() - 1).to_u64() + 32 <= round { break }
+    }
+    k.truncate(32)
+    k
+}
+
+// Algorithms 8 and 9: the check of a password, and the file key locked with that password.
+fn password_entries(mut secret: Secret, password: [u8], user: [u8]) -> (std.bytes.Bytes, std.bytes.Bytes) needs { Cipher } fails { core.pdf.TextProblem } {
+    let salts = secret.fresh()
+    let check = std.bytes.Bytes.new()
+    check.push_bytes(hash(password, salts[..8], user)?)
+    check.push_bytes(salts)
+    let wrapped = std.bytes.Bytes.new()
+    encrypt(mut wrapped, hash(password, salts[8..], user)?, ZERO, secret.key, false)?
+    (check, wrapped)
+}
+
+// A copy of a value with every string in it encrypted.
+fn conceal(mut file: core.pdf.File, mut secret: Secret, node: core.pdf.Node) -> core.pdf.Node needs { Cipher } fails { core.pdf.TextProblem } {
+    match node {
+        .String(span) => {
+            let out = std.bytes.Bytes.new()
+            secret.seal(mut out, file.view(span))?
+            .String(file.text(out))
+        },
+        .Array(_) => {
+            let items = file.list(node).to_vec()
+            for i in 0..items.len() { items[i] = conceal(mut file, mut secret, items[i])? }
+            file.array(items)
+        },
+        .Dict(_) => {
+            let pairs = file.pairs(node).to_vec()
+            for i in 0..pairs.len() { pairs[i].value = conceal(mut file, mut secret, pairs[i].value)? }
+            file.dict(mut pairs)
+        },
+        _ => node,
+    }
+}
+
+fn push_hex_string(mut out: std.bytes.Bytes, key: str, bytes: [u8]) {
+    out.push_str("/$key<")
+    for byte in bytes { out.push_hex(byte.to_u64(), 2, .Upper) }
+    out.push_byte('>')
+}
+
+fn seal_file(mut file: core.pdf.File, owner: [u8], user: [u8], random: [u8]) -> std.bytes.Bytes needs { Cipher } fails { core.pdf.TextProblem } {
+    let problem = core.pdf.TextProblem { reason: core.pdf.STRUCTURE }
+    let info = file.get(file.trailer, "Info")
+    // Older parts of the file live elsewhere, and nothing here has read them.
+    if !(file.get(file.trailer, "Prev") is .None) || !(file.get(file.trailer, "XRefStm") is .None) { fail problem }
+    if !(info is .None) && !(info is .Ref(_)) || file.objects.len() == 0 { fail problem }
+    let secret = Secret { key: random[..32], seed: random[32..] }
+    let count = file.objects.len()
+    let packed = [i for i in 0..count if file.objects[i].stream is .None && file.objects[i].number != file.root && file.objects[i].number > 0]
+    let groups = (packed.len() + GROUP - 1) / GROUP
+    let first_group = file.objects[count - 1].number + 1
+    let guard = first_group + groups
+    let size = guard + 2
+    let out = std.bytes.Bytes.with_capacity(file.bytes.len() + file.bytes.len() / 16 + 65536)
+    out.push_str("%PDF-2.0\n%")
+    out.push_bytes(b"\xE2\xE3\xCF\xD3\n")
+    // Eight bytes per object number: the kind, then five for an offset or a group's number, then two for the place in it.
+    let table = std.bytes.Bytes.zeroed(size * 8)
+    table.put_u64_be(0, 65535)
+    let plain: u64 = 1 << 56
+    let grouped: u64 = 2 << 56
+
+    for i in 0..count {
+        let object = file.objects[i]
+        if object.number == 0 || object.stream is .None && object.number != file.root { continue }
+        table.put_u64_be(object.number * 8, plain + (out.len() << 16))
+        out.push_str("${object.number} 0 obj\n")
+        let head = conceal(mut file, mut secret, object.head)?
+        if object.stream is .Some(stream) {
+            // The data was cut short at something that looked like its end.
+            if file.get(head, "Length") is .Ref(number) && (core.pdf.whole(file.head(number)) ?? 0) > stream.len { fail problem }
+            // A stream with its own crypt filter would not be read with this password.
+            let filter = file.resolve(file.get(head, "Filter"))
+            if file.is_name(filter, "Crypt") { fail problem }
+            for item in file.list(filter) { if file.is_name(file.resolve(item), "Crypt") { fail problem } }
+            head = file.set(head, "Length", .Number((stream.len / 16 * 16 + 32).to_f64()))
+            file.push_node(mut out, head)
+            out.push_str("\nstream\n")
+            secret.seal(mut out, file.view(stream))?
+            out.push_str("\nendstream")
+        } else { file.push_node(mut out, head) }
+        out.push_str("\nendobj\n")
+    }
+
+    for group in 0..groups {
+        let number = first_group + group
+        let index = std.bytes.Bytes.new()
+        let body = std.bytes.Bytes.new()
+        let held = packed.view_of()[(group * GROUP)..std.num.min(packed.len(), group * GROUP + GROUP)]
+        for k in 0..held.len() {
+            let object = file.objects[held[k]]
+            table.put_u64_be(object.number * 8, grouped + (number << 16) + k)
+            index.push_str("${object.number} ${body.len()} ")
+            file.push_node(mut body, object.head)
+            body.push_byte('\n')
+        }
+        let first = index.len()
+        index.push_bytes(body)
+        let data = std.compress.deflate.deflate_zlib(index.view_of())
+        table.put_u64_be(number * 8, plain + (out.len() << 16))
+        out.push_str("$number 0 obj\n<</Type/ObjStm/N ${held.len()}/First $first/Filter/FlateDecode/Length ${data.len() / 16 * 16 + 32}>>\nstream\n")
+        secret.seal(mut out, data)?
+        out.push_str("\nendstream\nendobj\n")
+    }
+
+    let (u, ue) = password_entries(mut secret, user[..std.num.min(user.len(), MAX_PASSWORD)], "")?
+    let (o, oe) = password_entries(mut secret, owner[..std.num.min(owner.len(), MAX_PASSWORD)], u.view_of())?
+    // Algorithm 10: the permissions, all granted, in a form that shows tampering.
+    let granted = std.bytes.Bytes.new()
+    granted.push_u64_le(0xFFFF_FFFF_FFFF_FFFC)
+    granted.push_str("Tadb")
+    granted.push_bytes(secret.fresh()[..4])
+    let perms = std.bytes.Bytes.new()
+    encrypt(mut perms, secret.key, ZERO, granted.view_of(), false)?
+    table.put_u64_be(guard * 8, plain + (out.len() << 16))
+    out.push_str("$guard 0 obj\n<</Filter/Standard/V 5/R 6/Length 256/P -4/EncryptMetadata true/StmF/StdCF/StrF/StdCF")
+    out.push_str("/CF<</StdCF<</Type/CryptFilter/CFM/AESV3/AuthEvent/DocOpen/Length 32>>>>")
+    push_hex_string(mut out, "U", u.view_of())
+    push_hex_string(mut out, "UE", ue.view_of())
+    push_hex_string(mut out, "O", o.view_of())
+    push_hex_string(mut out, "OE", oe.view_of())
+    push_hex_string(mut out, "Perms", perms.view_of())
+    out.push_str(">>\nendobj\n")
+
+    let start = out.len()
+    table.put_u64_be((guard + 1) * 8, plain + (start << 16))
+    let data = std.compress.deflate.deflate_zlib(table.view_of())
+    out.push_str("${guard + 1} 0 obj\n<</Type/XRef/Size $size/W[1 5 2]/Root ${file.root} 0 R/Encrypt $guard 0 R")
+    if info is .Ref(number) { out.push_str("/Info $number 0 R") }
+    // A new ID, since the old one would link this copy to the readable file.
+    let id = secret.fresh()
+    out.push_str("/ID[<")
+    for byte in id { out.push_hex(byte.to_u64(), 2, .Upper) }
+    out.push_str("><")
+    for byte in id { out.push_hex(byte.to_u64(), 2, .Upper) }
+    out.push_str(">]/Filter/FlateDecode/Length ${data.len()}>>\nstream\n")
+    out.push_bytes(data)
+    out.push_str("\nendstream\nendobj\nstartxref\n$start\n%%EOF\n")
+    out
+}
+
+// Return a copy of the file that needs a password to open, which the caller frees. Either password opens it with
+// every permission. They are UTF-8 and only the first 127 bytes count. `random` is 64 bytes from a secure source,
+// new for every call: the file key, then a seed for salts and initialization vectors.
+@export("weaver_lock")
+pub fn lock(data: [u8], owner: [u8], user: [u8], random: [u8], mut state: u32, mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap, Cipher } {
+    count = 0
+    state = NO_PASSWORD
+    if owner.len() == 0 || user.len() == 0 { return .None }
+    state = FAILED
+    if random.len() != 64 { return .None }
+    let result = try {
+        let file = core.pdf.parse(data)?
+        if !(file.get(file.trailer, "Encrypt") is .None) {
+            state = ALREADY_LOCKED
+            return .None
+        }
+        seal_file(mut file, owner, user, random)?
+    } catch { core.pdf.TextProblem { .. } => return .None }
+    state = LOCKED
+    .Some(core.pdf.give(result.view_of(), mut count))
+}
+
+priv fn bytes_of(hex: str) -> std.bytes.Bytes fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    let _ = out.push_hex_decoded(hex)?
+    out
+}
+
+priv fn decrypt(key: [u8], iv: [u8], data: [u8], padded: bool) -> std.bytes.Bytes needs { Cipher } {
+    let out = std.bytes.Bytes.zeroed(data.len())
+    let moved: [u64; 1] = [0]
+    let status = Cipher.crypt(1, 0, if padded { 1 } else { 0 }, key, key.len(), iv, data, data.len(), mut out.slice_mut(0, data.len()), data.len(), mut moved)
+    assert status == 0
+    out.truncate(moved[0])
+    out
+}
+
+// What is between two marks after `at`.
+priv fn between(data: [u8], at: u64, open: str, close: str) -> [u8] {
+    let start = std.bytes.find(data, at, data.len(), open) + open.len()
+    data[start..std.bytes.find(data, start, data.len(), close)]
+}
+
+priv const LETTER: [str; 5] = ["<</Type/Catalog/Pages 2 0 R/Lang(secret tongue)>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+    "<</Type/Page/Parent 2 0 R/Contents 4 0 R/AS/SecretChoice/T(secret field)>>",
+    "<</Length 11/Note[(secret note)]>>\nstream\nsecret text\nendstream", "<</Title(secret title)>>"]
+
+priv fn random_bytes() -> Vec<u8> { [(i * 37 % 251).to_u8() for i in 0..64] }
+
+// The state, and the bytes that Swift would get.
+priv fn attempt(data: [u8], owner: str, user: str, random: [u8]) -> u32 needs { core.pdf.Heap, Cipher } {
+    let state: u32 = 9
+    let count: u64 = 9
+    let result = lock(data, owner, user, random, mut state, mut count)
+    assert (result is .Some(_)) == (state == LOCKED) && (count > 0) == (state == LOCKED)
+    state
+}
+
+// Made with qpdf 12.4.4: user password "secret", owner password "ownér".
+test "passwords hash as in files from another program" {
+    provide { Cipher } {
+        let u = bytes_of("40517f8c826813026344ae10d15628e3e29b3898413688aac61b15702101c7578d97fee7f2c5f24bb5ba996680876539")?
+        let ue = bytes_of("dde6185340b848561d15880fa71ee200af39192398f2c9de73ea404dd74b3162")?
+        let o = bytes_of("d85c3a2f6085efb72f1c6f77d4aa4205eaf2bf54c3550331312dad64433c98dc23d6fbf63057fd9f14ef68d4680e16bc")?
+        let oe = bytes_of("1ba88921099ea455439efbdcc320dca47b4de6641fca3900e7769f45e0b13d43")?
+        let key = bytes_of("253cc17a85bc5bdf3b13f7c41034e3832135a6af5c1789e1a803cd3555a52567")?
+        assert std.bytes.eq(hash("secret", u.view_of()[32..40], "")?, u.view_of()[..32])
+        assert std.bytes.eq(hash("own\u{e9}r", o.view_of()[32..40], u.view_of())?, o.view_of()[..32])
+        assert std.bytes.eq(decrypt(hash("secret", u.view_of()[40..], "")?, ZERO, ue.view_of(), false).view_of(), key.view_of())
+        assert std.bytes.eq(decrypt(hash("own\u{e9}r", o.view_of()[40..], u.view_of())?, ZERO, oe.view_of(), false).view_of(), key.view_of())
+    }
+}
+
+test "a locked file opens with its key and shows no text without it" {
+    provide { Cipher } {
+        let random = random_bytes()
+        let file = core.pdf.parse(core.pdf.sample(LETTER, "<</Root 1 0 R/Info 5 0 R/Extra(secret extra)/ID[<AB12><AB12>]>>"))?
+        let sealed = seal_file(mut file, "owner", "user", random)?
+        let out = sealed.view_of()
+        for word in ["secret", "Secret", "736563726574", "AB12", "Page/", "SecretChoice"] { assert std.bytes.find(out, 0, out.len(), word) == out.len() }
+
+        let encrypt_at = std.bytes.find(out, 0, out.len(), "/Filter/Standard")
+        let u = bytes_of(std.text.from_utf8_lossy(between(out, encrypt_at, "/U<", ">")))?
+        let ue = bytes_of(std.text.from_utf8_lossy(between(out, encrypt_at, "/UE<", ">")))?
+        let o = bytes_of(std.text.from_utf8_lossy(between(out, encrypt_at, "/O<", ">")))?
+        let oe = bytes_of(std.text.from_utf8_lossy(between(out, encrypt_at, "/OE<", ">")))?
+        let perms = bytes_of(std.text.from_utf8_lossy(between(out, encrypt_at, "/Perms<", ">")))?
+        let key = random.view_of()[..32]
+        assert std.bytes.eq(hash("user", u.view_of()[32..40], "")?, u.view_of()[..32])
+        assert !std.bytes.eq(hash("User", u.view_of()[32..40], "")?, u.view_of()[..32])
+        assert std.bytes.eq(hash("owner", o.view_of()[32..40], u.view_of())?, o.view_of()[..32])
+        assert std.bytes.eq(decrypt(hash("user", u.view_of()[40..], "")?, ZERO, ue.view_of(), false).view_of(), key)
+        assert std.bytes.eq(decrypt(hash("owner", o.view_of()[40..], u.view_of())?, ZERO, oe.view_of(), false).view_of(), key)
+        assert std.bytes.eq(decrypt(key, ZERO, perms.view_of(), false).view_of()[..12], b"\xFC\xFF\xFF\xFF\xFF\xFF\xFF\xFFTadb")
+
+        let stream_at = std.bytes.find(out, 0, out.len(), "4 0 obj")
+        let data = between(out, stream_at, "\nstream\n", "\nendstream")
+        assert data.len() == 32 && std.bytes.eq(between(out, stream_at, "/Length ", " "), "32")
+        assert std.bytes.eq(decrypt(key, data[..16], data[16..], true).view_of(), "secret text")
+        let note = bytes_of(std.text.from_utf8_lossy(between(out, stream_at, "/Note [<", ">")))?
+        assert std.bytes.eq(decrypt(key, note.view_of()[..16], note.view_of()[16..], true).view_of(), "secret note")
+        assert !std.bytes.eq(note.view_of()[..16], data[..16])
+
+        let group = between(out, std.bytes.find(out, 0, out.len(), "/Type/ObjStm"), "\nstream\n", "\nendstream")
+        let packed = decrypt(key, group[..16], group[16..], true)
+        let body = Vec<u8>.new()
+        let options = std.compress.deflate.Options { max_out: 10000, size_hint: 1000 }
+        let _ = std.compress.deflate.inflate_consumed_into(packed.view_of()[2..], options, 32768, mut body)?
+        let text = std.text.from_utf8_lossy(body)
+        assert text.starts_with("2 0 3 ") && text.contains("/AS /SecretChoice") && text.contains("<</Title <736563726574207469746C65>>>")
+    }
+}
+
+test "every object number has its place" {
+    provide { Cipher } {
+        // More than one group, with gaps.
+        let objects: Vec<str> = [LETTER[0].clone(), LETTER[1].clone(), LETTER[2].clone(), LETTER[3].clone()]
+        for i in 0..250 { objects.push(if i % 10 == 0 { "" } else { "($i)" }) }
+        let file = core.pdf.parse(core.pdf.sample(objects, "<</Root 1 0 R>>"))?
+        let sealed = seal_file(mut file, "a", "a", random_bytes())?
+        let out = sealed.view_of()
+        let packed = between(out, std.bytes.find(out, 0, out.len(), "/Type/XRef"), "\nstream\n", "\nendstream")
+        let table: Vec<u8> = []
+        let options = std.compress.deflate.Options { max_out: 100000, size_hint: 1000 }
+        let _ = std.compress.deflate.inflate_consumed_into(packed[2..], options, 32768, mut table)?
+        // 254 numbers, zero, three groups, the encryption and the table.
+        assert table.len() == 260 * 8
+        for number in 1..260 {
+            let at: u64 = 0
+            for byte in table.view_of()[(number * 8 + 1)..(number * 8 + 6)] { at = at * 256 + byte.to_u64() }
+            let kind = table[number * 8]
+            if number > 4 && number < 255 && (number - 5) % 10 == 0 { assert kind == 0 } else if kind == 1 {
+                assert std.bytes.starts_with(out[at..], "$number 0 obj\n")
+            } else { assert kind == 2 && at >= 255 && at < 258 && table[number * 8 + 7] < 100 }
+        }
+    }
+}
+
+test "what cannot be locked is refused" {
+    provide { core.pdf.Heap, Cipher } {
+        let good = core.pdf.sample(LETTER, "<</Root 1 0 R>>")
+        let random = random_bytes()
+        assert attempt(good, "a", "a", random) == LOCKED
+        assert attempt(good, "", "a", random) == NO_PASSWORD && attempt(good, "a", "", random) == NO_PASSWORD
+        assert attempt(good, "a", "a", random.view_of()[..63]) == FAILED && attempt(good, "a", "a", "") == FAILED
+        assert attempt("", "a", "a", random) == FAILED && attempt("%PDF-1.4", "a", "a", random) == FAILED
+        assert attempt(core.pdf.sample(LETTER, "<</Root 1 0 R/Encrypt 5 0 R>>"), "a", "a", random) == ALREADY_LOCKED
+        for trailer in ["<</Root 1 0 R/Prev 9>>", "<</Root 1 0 R/XRefStm 9>>", "<</Root 1 0 R/Info<</Title(secret)>>>>"] {
+            assert attempt(core.pdf.sample(LETTER, trailer), "a", "a", random) == FAILED
+        }
+        for filter in ["/Filter/Crypt", "/Filter[/FlateDecode/Crypt]", "/Filter[5 0 R]"] {
+            let objects: Vec<str> = [LETTER[0].clone(), LETTER[1].clone(), LETTER[2].clone(), "<<$filter/Length 1>>\nstream\nx\nendstream", "/Crypt"]
+            assert attempt(core.pdf.sample(objects, "<</Root 1 0 R>>"), "a", "a", random) == FAILED
+        }
+        // The data holds the mark that ends a stream, and its length is in another object.
+        let objects: Vec<str> = [LETTER[0].clone(), LETTER[1].clone(), LETTER[2].clone(), "<</Length 5 0 R>>\nstream\na\nendstream b\nendstream", "13"]
+        assert attempt(core.pdf.sample(objects, "<</Root 1 0 R>>"), "a", "a", random) == FAILED
+        objects[4] = "1"
+        assert attempt(core.pdf.sample(objects, "<</Root 1 0 R>>"), "a", "a", random) == LOCKED
+    }
+}
+
+test "only the first 127 bytes of a password count" {
+    provide { Cipher } {
+        let long = ""
+        for _ in 0..127 { long.push("x") }
+        let copies = [seal_file(mut core.pdf.parse(core.pdf.sample(LETTER, "<</Root 1 0 R>>"))?, word, word, random_bytes())? for word in [long.clone(), "${long}yz", "${long[1..]}y"]]
+        assert std.bytes.eq(copies[0].view_of(), copies[1].view_of())
+        assert !std.bytes.eq(copies[0].view_of(), copies[2].view_of())
+    }
+}
+
+test "no damage makes locking trap" {
+    provide { core.pdf.Heap, Cipher } {
+        let good = std.bytes.of_str(core.pdf.sample(LETTER, "<</Root 1 0 R/Info 5 0 R>>"))
+        let survived: u64 = 0
+        for at in 0..good.len() {
+            for byte in b"(<[>]/%19 \xFF" {
+                let bad = good.clone()
+                bad[at] = byte
+                if attempt(bad, "a", "a", random_bytes()) == LOCKED { survived += 1 }
+            }
+        }
+        assert survived > 0 && survived < good.len() * 11
+    }
+}
