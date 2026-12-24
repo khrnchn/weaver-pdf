@@ -130,6 +130,8 @@ final class ToolButton: NSButton {
             (active ? NSColor.ink.withAlphaComponent(0.16) : NSColor.labelColor.withAlphaComponent(0.07)).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         }
+        // AppKit sets an icon and its label too high, because it leaves room below for letters like g.
+        if imagePosition == .imageAbove { NSGraphicsContext.current?.cgContext.translateBy(x: 0, y: isFlipped ? 2.5 : -2.5) }
         super.draw(dirtyRect)
     }
 }

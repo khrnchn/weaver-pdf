@@ -39,6 +39,7 @@ extension Reader: NSMenuItemValidation {
                                      ("Select All", #selector(NSText.selectAll(_:)), "a")] {
             edit.addItem(withTitle: title, action: action, keyEquivalent: key)
         }
+        add(edit, "Duplicate", #selector(duplicatePicked), "d")
         edit.addItem(.separator())
         add(edit, "Find…", #selector(find), "f")
         add(edit, "Find Next", #selector(nextMatch), "g")
@@ -109,6 +110,7 @@ extension Reader: NSMenuItemValidation {
         add(menu, "Today’s Date", #selector(dateTool))
         add(menu, "Signature…", #selector(sign))
         menu.addItem(.separator())
+        add(menu, "Add to All Pages", #selector(repeatPicked))
         add(menu, "Delete Annotation", #selector(deletePicked))
     }
 
@@ -135,6 +137,10 @@ extension Reader: NSMenuItemValidation {
             if action == #selector(menuUndo) { return window.firstResponder?.undoManager?.canUndo == true }
             if action == #selector(menuRedo) { return window.firstResponder?.undoManager?.canRedo == true }
         }
+        if action == #selector(duplicatePicked) || action == #selector(repeatPicked) {
+            return available(action) && view.picked.flatMap(mark)?.lines.isEmpty == true
+                && (action == #selector(duplicatePicked) || plan.pages.count > 1)
+        }
         return available(action)
     }
 
@@ -144,6 +150,7 @@ extension Reader: NSMenuItemValidation {
         #selector(note): 4, #selector(sign): 4, #selector(tick): 4, #selector(cross): 4, #selector(dateTool): 4,
         #selector(highlight): 4, #selector(underline): 4, #selector(strikeout): 4, #selector(textTool): 4,
         #selector(penTool): 4, #selector(boxTool): 4, #selector(deletePicked): 5, #selector(editPicked): 5,
+        #selector(duplicatePicked): 5, #selector(repeatPicked): 5,
         #selector(undo): 6, #selector(menuUndo): 6, #selector(redo): 7, #selector(menuRedo): 7,
         #selector(earlier): 8, #selector(later): 9, #selector(combine): 10, #selector(extract): 10, #selector(rotate): 10,
         #selector(removePage): 11, #selector(printPages): 12, #selector(splitCopy): 13,

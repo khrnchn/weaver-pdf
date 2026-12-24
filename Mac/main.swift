@@ -69,6 +69,8 @@ final class Reader: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var plan = Plan(count: 0)
     var cleanRevision = UUID()
     var history = [Plan]()
+    var clipboard = NSPasteboard.general
+    var copied: CopiedMark?
     var future = [Plan]()
     var name = "Weaver"
     var ready = false

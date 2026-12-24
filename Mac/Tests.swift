@@ -60,7 +60,7 @@ extension Reader {
         window.makeKeyAndOrderFront(nil)
         if group == "crash" { crash() }
         if group == nil || group == "layout" { layoutTest(); recoveryTest(); guardTest() }
-        if group == nil || group == "canvas" { zoomTest(); contentTest(); editingTest(); flatTest(); sharpTest() }
+        if group == nil || group == "canvas" { zoomTest(); contentTest(); editingTest(); clipboardTest(); flatTest(); sharpTest() }
         if group == nil || group == "pages" { organizeTest(); selectionTest(); shortPageTest(); focusTest(); printTest(); formTest(); fillTest(); scanTest(); compressTest() }
     }
 

@@ -154,7 +154,11 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard hoverArea != nil else { super.mouseMoved(with: event); return }
+        guard hoverArea != nil else {
+            super.mouseMoved(with: event)
+            if reader?.tool == .select { cursor(at: convert(event.locationInWindow, from: nil))?.set() }
+            return
+        }
         hoverPoint = convert(event.locationInWindow, from: nil)
         overlay.needsDisplay = true
         (stampPreview == nil ? NSCursor.arrow : NSCursor.crosshair).set()
@@ -225,6 +229,28 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         return nil
     }
 
+    // The corner of the picked mark whose handle is under a point.
+    func corner(at point: NSPoint) -> Int32? {
+        guard let picked, let frame = pickedFrame, reader?.mark(picked)?.resizable == true else { return nil }
+        let corner = weaver_handle(core_Cell(frame), point.x, point.y)
+        return blood_last_trap_code() == 0 && corner >= 0 ? corner : nil
+    }
+
+    func cursor(at point: NSPoint) -> NSCursor? {
+        if let corner = corner(at: point) {
+            let places: [NSCursor.FrameResizePosition] = [.bottomLeft, .bottomRight, .topRight, .topLeft]
+            return .frameResize(position: places[Int(corner)], directions: .all)
+        }
+        return hit(point) == nil ? nil : .openHand
+    }
+
+    // Dragging with Option leaves the original and moves a copy.
+    private func copies(_ event: NSEvent) -> Bool {
+        event.modifierFlags.contains(.option) && picked.flatMap { reader?.mark($0) }?.lines.isEmpty == true
+    }
+
+    var pickedInSight: Bool { pickedFrame.map { bounds.contains(CGPoint(x: $0.midX, y: $0.midY)) } ?? false }
+
     private var pickedFrame: CGRect? {
         guard let picked, let page = document?.page(at: picked.row), let item = annotation(for: picked) else { return nil }
         // Ink annotations are larger than their mark, to hold the line's thickness.
@@ -241,13 +267,17 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         let point = convert(event.locationInWindow, from: nil)
         pointer = point
         if reader.tool == .select {
-            if let picked, let frame = pickedFrame, reader.mark(picked)?.resizable == true {
-                let corner = weaver_handle(core_Cell(frame), point.x, point.y)
-                if blood_last_trap_code() == 0, corner >= 0 { drag = .resize(frame, corner: corner); return }
+            if let corner = corner(at: point), let frame = pickedFrame {
+                drag = .resize(frame, corner: corner)
+                cursor(at: point)?.set()
+                return
             }
             if let pick = hit(point) {
                 picked = pick
-                if event.clickCount == 2 { editPicked() } else if let frame = pickedFrame { drag = .move(frame, point) }
+                if event.clickCount == 2 { editPicked() } else if let frame = pickedFrame {
+                    drag = .move(frame, point)
+                    NSCursor.closedHand.set()
+                }
                 return
             }
             picked = nil
@@ -316,6 +346,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         case let .ink(page, points): drag = .ink(page, points + [convert(point, to: page)])
         case let .move(frame, start):
             guard hypot(point.x - start.x, point.y - start.y) > 2 || draggedRect != nil else { return }
+            (copies(event) ? NSCursor.dragCopy : NSCursor.closedHand).set()
             preview(frame.offsetBy(dx: point.x - start.x, dy: point.y - start.y))
         case let .resize(frame, corner):
             let ink = picked.flatMap { reader?.mark($0) }.map { [.pen, .signature, .check].contains($0.kind) } ?? false
@@ -361,7 +392,13 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
                 final = convert(convert(rect, from: page), to: other)
                 destination = document!.index(for: other)
             }
-            reader.setRect(picked, final, on: destination)
+            if case .move = drag, copies(event), var mark = reader.mark(picked) {
+                reader.sync(picked.row)
+                mark.id = UUID()
+                mark.rect = reader.clamped(final, to: document!.page(at: destination)!)
+                reader.insert(mark, row: destination)
+            } else { reader.setRect(picked, final, on: destination) }
+            cursor(at: point)?.set()
         case let .band(page, start):
             let frame = CGRect(x: min(start.x, point.x), y: min(start.y, point.y),
                                width: abs(point.x - start.x), height: abs(point.y - start.y))
@@ -386,7 +423,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         guard let reader, let window else { super.setCursorFor(area); return }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         switch reader.tool {
-        case .select: if hit(point) != nil { NSCursor.openHand.set() } else { super.setCursorFor(area) }
+        case .select: if let cursor = cursor(at: point) { cursor.set() } else { super.setCursorFor(area) }
         case .highlight, .underline, .strikeout, .edit: NSCursor.iBeam.set()
         default: NSCursor.crosshair.set()
         }

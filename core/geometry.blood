@@ -18,6 +18,41 @@ test "marks stay on the page and large ones keep its lower left corner" {
     assert large.x == 10.0 && large.y == 20.0 && large.width == 300.0
 }
 
+// Where a pasted mark goes: the same place on the page, or the middle of what is `visible` when that place is out of
+// sight. Step down and to the right past copies already there.
+@export("weaver_paste")
+pub fn paste(move frame: Cell, taken: [Cell], move visible: Cell, move page: Cell) -> Cell {
+    let x = frame.x + frame.width / 2.0
+    let y = frame.y + frame.height / 2.0
+    if x < visible.x || x > visible.x + visible.width || y < visible.y || y > visible.y + visible.height {
+        frame.x = visible.x + (visible.width - frame.width) / 2.0
+        frame.y = visible.y + (visible.height - frame.height) / 2.0
+    }
+    for _ in taken {
+        let free = true
+        for other in taken { if std.f64.abs(other.x - frame.x) < 1.0 && std.f64.abs(other.y - frame.y) < 1.0 { free = false } }
+        if free { break }
+        frame.x = frame.x + 14.0
+        frame.y = frame.y - 14.0
+    }
+    clamp(frame, page)
+}
+
+test "a pasted mark keeps its place, steps past copies and stays in sight" {
+    let page = Cell { x: 0.0, y: 0.0, width: 600.0, height: 800.0 }
+    let mark = Cell { x: 100.0, y: 700.0, width: 90.0, height: 30.0 }
+    let none: Vec<Cell> = []
+    let same = paste(mark, none, page, page)
+    assert same.x == 100.0 && same.y == 700.0
+    let third = paste(mark, [mark, Cell { x: 114.0, y: 686.0, ..mark }], page, page)
+    assert third.x == 128.0 && third.y == 672.0
+    let low = paste(mark, none, Cell { x: 0.0, y: 0.0, width: 600.0, height: 200.0 }, page)
+    assert low.x == 255.0 && low.y == 85.0
+    let edge = Cell { x: 510.0, y: 0.0, ..mark }
+    let kept = paste(edge, [edge], page, page)
+    assert kept.x == 510.0 && kept.y == 0.0
+}
+
 // Corners run counterclockwise from the lower left. Return the one whose handle is under the point, or -1.
 @export("weaver_handle")
 pub fn handle(move frame: Cell, x: f64, y: f64) -> i32 {

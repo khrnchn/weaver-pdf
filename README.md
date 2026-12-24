@@ -42,6 +42,8 @@ If a PDF needs a password, Weaver asks for it and does not store it. Copies you 
 | Highlight or underline | ⇧⌘H or ⇧⌘U |
 | Add a note | ⇧⌘N |
 | Draw | ⇧⌘D |
+| Copy, cut or paste a signature, text box or drawing | ⌘C, ⌘X or ⌘V |
+| Duplicate the picked item | ⌘D, or drag with Option |
 | Move the picked item | Arrow keys, with Shift for larger steps |
 | Export a copy | ⌘S |
 | Print | ⌘P |
@@ -70,7 +72,11 @@ Choose **Read Scans** on the Pages tab to make scanned pages searchable. Apple V
 
 Exported marks do not carry your account name. Names on annotations already in a file stay.
 
-Choose **Signature**, draw in the box and optionally check **Save to this Mac’s Keychain** before clicking **Place Signature**. Move the pointer to preview your ink, click to place it or press Escape to cancel. Saving is separate from placement. Next time, the saved drawing appears automatically. Use **Clear** to draw again, check **Replace saved signature** to update it, or choose **Forget Saved Signature** to remove it. This keeps one reusable drawing. Ink signatures have no cryptographic signing function.
+Choose **Signature**, draw in the box and optionally check **Save to this Mac’s Keychain** before clicking **Place Signature**. Move the pointer to preview your ink, click to place it or press Escape to cancel. Saving is separate from placement. Next time, the saved drawing appears automatically. Use **Clear** to draw again, check **Replace saved signature** to update it, or choose **Forget Saved Signature** to remove it. This keeps one reusable drawing.
+
+Copy a placed signature with ⌘C and paste it on any page with ⌘V. It lands in the same place, upright on turned pages. To initial every page, right-click the ink and choose **Add to All Pages**. One undo removes them all. A copied signature stays on this Mac and is marked so clipboard managers can skip it. Other apps paste it as a picture with a clear background. Text copied from another app pastes as a text box.
+
+Ink signatures have no cryptographic signing function.
 
 Choose **Compress** for a smaller copy. Pick Balanced, or a limit such as Under 5 MB, or type your own such as 3 MB or 500 KB. With a limit, Weaver keeps the best of four image qualities that fits, and tells you the smallest readable size if none does. The save panel shows the sizes and a close view of the page before and after, so you can check small print first. You can cancel while it works. Weaver declines a compressed copy that would be larger or unchanged. Extraction, splitting and compression leave the working document's unsaved state intact.
 
