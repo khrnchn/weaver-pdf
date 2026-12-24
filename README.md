@@ -6,21 +6,15 @@
 
 Weaver is a native, offline PDF editor for Apple Silicon Macs. Search a document, rearrange its pages, combine files, add notes and export a new PDF. Your originals stay untouched.
 
-**Requires macOS 15 or later and Xcode Command Line Tools.** The first build downloads a pinned toolchain. Once built, Weaver works without a network connection.
+## Download
 
-## Build and run
+**[Download Weaver for Mac](https://github.com/khrnchn/weaver-pdf/releases/latest/download/Weaver.dmg)**. It needs an Apple Silicon Mac with macOS 15 or later, and works without a network connection.
 
-Clone the repository and run the tests in a logged-in Mac desktop session.
+1. Open `Weaver.dmg` and drag Weaver to Applications.
+2. Open Weaver. macOS blocks it the first time, because this beta is not notarized by Apple. Click **Done**.
+3. Go to System Settings → Privacy & Security, scroll down and click **Open Anyway** next to Weaver.
 
-```sh
-git clone https://github.com/khrnchn/weaver-pdf.git
-cd weaver-pdf
-./bootstrap.sh
-make test
-make run
-```
-
-The bootstrap script verifies the Blood 0.0.21 archive against its SHA-256 checksum and installs it under `.tools/`. Run it once per checkout. The build writes `.build/Weaver.app`. Run `make dmg` to test and package a disk image at `.build/Weaver.dmg`. Local builds use ad hoc signing and have no Developer ID signature or notarization.
+You only do this once per version. This is a beta, so check each exported PDF before you send it. Please [report problems](https://github.com/khrnchn/weaver-pdf/issues) without attaching personal documents.
 
 ## Work with a PDF
 
@@ -105,6 +99,20 @@ weaver=.build/Weaver.app/Contents/MacOS/Weaver
 Work on copies of simple documents. Bookmarks, links between pages, and the title and author survive page edits. A bookmark is dropped when its page is removed. Rebuilding pages can still lose attachments, custom metadata, advanced form behavior and digital signatures. The command line and local server cannot open files that need a password. Search requires selectable text, so use Read Scans first on a scan. Rendering, image conversion and compression can block the UI on large inputs.
 
 `make test` checks Blood, generated PDF round trips, source preservation, export safety, utilities, automation, AppKit layout, key events and markup. Use `WEAVER_CAPTURE=1 make test` to write local light and dark captures and a generated markup sample under `.build`.
+
+## Build from source
+
+You need Xcode Command Line Tools. Run the tests in a logged-in Mac desktop session.
+
+```sh
+git clone https://github.com/khrnchn/weaver-pdf.git
+cd weaver-pdf
+./bootstrap.sh
+make test
+make run
+```
+
+The bootstrap script verifies the Blood 0.0.21 archive against its SHA-256 checksum and installs it under `.tools/`. Run it once per checkout. The build writes `.build/Weaver.app`. Run `make dmg` to test and package a disk image at `.build/Weaver.dmg`. Builds use ad hoc signing and have no Developer ID signature or notarization.
 
 ## How it works
 
