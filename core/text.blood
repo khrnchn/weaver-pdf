@@ -139,7 +139,7 @@ const MAC_ROMAN: [u16; 128] = [
     0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC, 0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7,
 ]
 
-fn read_font(mut file: core.pdf.File, key: core.pdf.Span, node: core.pdf.Node) -> Font fails { core.pdf.TextProblem } {
+fn read_font(mut file: core.pdf.File, key: core.pdf.Span, node: core.pdf.Node, mut spent: u64) -> Font fails { core.pdf.TextProblem } {
     let empty = core.pdf.Span { start: 0, len: 0 }
     let font = Font { key, name: empty }
     let head = file.resolve(node)
@@ -154,8 +154,6 @@ fn read_font(mut file: core.pdf.File, key: core.pdf.Span, node: core.pdf.Node) -
         while font.name.len > 0 && file.bytes[font.name.start + font.name.len - 1] == '+' { font.name.len -= 1 }
     }
     let descriptor = file.get(head, "FontDescriptor")
-    // Ranges can repeat, so a small file could ask for endless work.
-    let spent: u64 = 0
     if file.is_name(kind, "Type0") {
         let children = file.list(file.resolve(file.get(head, "DescendantFonts")))
         let child = if children.len() > 0 { file.resolve(children[0]) } else { core.pdf.Node.None }
@@ -367,7 +365,11 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
     let content = file.decoded(file.get(page, "Contents"))?
     let resources = file.resolve(file.get(page, "Resources"))
     let scan = Scan { content, resources }
-    for pair in file.pairs(file.resolve(file.get(resources, "Font"))).to_vec() { scan.fonts.push(read_font(mut file, pair.key, pair.value)?) }
+    // Ranges can repeat and fonts can be listed many times, so a small file could ask for endless work.
+    let spent: u64 = 0
+    for pair in file.pairs(file.resolve(file.get(resources, "Font"))).to_vec() {
+        scan.fonts.push(read_font(mut file, pair.key, pair.value, mut spent)?)
+    }
     let properties = file.resolve(file.get(resources, "Properties"))
 
     let nothing = core.pdf.Span { start: 0, len: 0 }
@@ -1152,6 +1154,14 @@ test "endless ranges are refused" {
     for _ in 0..20000 { long.push("0041") }
     let copies = core.pdf.parse(page_with("", LETTERS, "beginbfrange <00> <FF> <$long> endbfrange")?)?
     assert (try read_page(mut copies)).is_err()
+    // Two fonts that are each within the limit, but not together.
+    let half = ""
+    for _ in 0..10000 { half.push("<00> <FF> <0041> ") }
+    let shared = core.pdf.parse(page_with("", LETTERS, "beginbfrange $half endbfrange")?)?
+    let key = core.pdf.Span { start: 0, len: 0 }
+    let spent: u64 = 0
+    read_font(mut shared, key, .Ref(4), mut spent)?
+    assert (try read_font(mut shared, key, .Ref(4), mut spent)).is_err()
 }
 
 test "no damage makes an edit trap" {
