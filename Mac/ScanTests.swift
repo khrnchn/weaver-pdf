@@ -27,7 +27,8 @@ extension Reader {
         load(source, URL(fileURLWithPath: "Scan.pdf"))
         change(.rotate)
         func finish() {
-            let limit = Date().addingTimeInterval(20)
+            // macOS prepares its text model the first time each build reads a scan, which can take a minute.
+            let limit = Date().addingTimeInterval(120)
             while progressSheet != nil, Date() < limit { settle(0.02) }
             check(progressSheet == nil, "reading the scans did not finish")
         }
