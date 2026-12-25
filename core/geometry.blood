@@ -413,6 +413,109 @@ test "a page number sits at the bottom of the page as it is seen" {
     assert left.x == 32.0 && left.y == 110.0
 }
 
+// Two parallel lines rising from the lower left to the upper right, with words between them on the same slope.
+// Everything is measured from the middle of the area, as the page is read. The upper line runs from `x` and `y` to
+// `to_x` and `to_y`, and the lower one is the same line turned half way around the middle.
+@repr(C) @derive(Copy)
+pub struct Palang {
+    x: f64, y: f64, to_x: f64, to_y: f64
+    angle: f64, gap: f64    // In radians, and from one line to the other.
+    size: f64               // Of the letters.
+    row: f64                // From one row of them to the next.
+    split: u64              // Words from this one on go on a second row, or 0 for a single row.
+}
+
+const PALANG_ROW: f64 = 1.2     // Space for a row of letters, for each point of their size.
+
+// Fit the lines and words inside an area. `words` holds the width of each word at a size of 1 point, and `space` of
+// the blank between them. Long wording moves to two rows when one would be small print.
+@export("weaver_palang")
+pub fn palang(width: f64, height: f64, stroke: f64, words: [f64], space: f64) -> Palang {
+    let w = std.f64.max(1.0, width - stroke)
+    let h = std.f64.max(1.0, height - stroke)
+    let long = std.f64.sqrt(w * w + h * h)
+    let along = w / long
+    let up = h / long
+    // From the slope through the middle to the farthest corner.
+    let reach = w * h / long
+    let room = std.f64.max(reach * 0.2, reach * 0.4 - stroke)
+    let total = -space
+    for word in words { total += word + space }
+    let size = 0.0
+    let split: u64 = 0
+    let first = -space
+    for i in 0..words.len() {
+        // Everything on one row, or the words before this one on the first of two.
+        let rows = if i == 0 { 1.0 } else { 2.0 }
+        let half = (if i == 0 { total } else { std.f64.max(first, total - first - space) }) / 2.0
+        let tall = rows * PALANG_ROW / 2.0
+        let fits = std.f64.min(room / (rows * PALANG_ROW + 0.5),
+            std.f64.min(w / 2.0 / (half * along + tall * up), h / 2.0 / (half * up + tall * along)))
+        if i == 0 || fits > size && (split > 0 || size < 12.0 && fits > size * 1.15) {
+            size = fits
+            split = i
+        }
+        first += words[i] + space
+    }
+    let rows = if split > 0 { 2.0 } else { 1.0 }
+    let gap = std.f64.max(reach * 0.2, size * (rows * PALANG_ROW + 0.5)) + stroke
+    // How far straight up each line is from the slope through the middle.
+    let lift = std.f64.min(h, gap / 2.0 / along)
+    Palang { x: -w / 2.0, y: lift - h / 2.0, to_x: w / 2.0 - lift * w / h, to_y: h / 2.0,
+        angle: std.f64.atan2(h, w), gap, size, row: size * PALANG_ROW, split }
+}
+
+// Where a cross-mark goes for a click: the size of an identity card as the page is seen, or less on a small page.
+@export("weaver_card")
+pub fn card(x: f64, y: f64, move page: Cell, turn: i32) -> Cell {
+    let across = if turn % 180 != 0 { 153.0 } else { 243.0 }
+    let up = if turn % 180 != 0 { 243.0 } else { 153.0 }
+    let factor = std.f64.min(1.0, std.f64.min(page.width / across, page.height / up))
+    let width = across * factor
+    let height = up * factor
+    clamp(Cell { x: x - width / 2.0, y: y - height / 2.0, width, height }, page)
+}
+
+test "a cross-mark stays inside its area with its words between the lines" {
+    let short: Vec<f64> = [2.8, 4.7, 3.0, 3.2]
+    let lengthy = Vec.filled(14, 4.0f64)
+    let single: Vec<f64> = [60.0]
+    let none: Vec<f64> = []
+    let areas: Vec<(f64, f64)> = [(243.0, 153.0), (153.0, 243.0), (500.0, 700.0), (600.0, 30.0), (12.0, 12.0)]
+    for (width, height) in areas {
+        for words in [short.view_of(), lengthy.view_of(), single.view_of(), none.view_of()] {
+            let mark = palang(width, height, 2.0, words, 0.28)
+            assert mark.x >= -width / 2.0 && mark.to_x <= width / 2.0 && mark.y >= -height / 2.0 && mark.to_y <= height / 2.0
+            assert mark.to_x > mark.x && mark.to_y > mark.y
+            let along = std.f64.cos(mark.angle)
+            let up = std.f64.sin(mark.angle)
+            // Both ends of the line are half the gap away from the middle, so it runs along the slope.
+            assert std.f64.abs(mark.y * along - mark.x * up - mark.gap / 2.0) < 0.001
+            assert std.f64.abs(mark.to_y * along - mark.to_x * up - mark.gap / 2.0) < 0.001
+            let rows = [-0.28f64, -0.28]
+            for i in 0..words.len() { rows[if mark.split > 0 && i >= mark.split { 1 } else { 0 }] += words[i] + 0.28 }
+            let half = std.f64.max(rows[0], rows[1]) * mark.size / 2.0
+            let tall = mark.size * (if mark.split > 0 { 1.2 } else { 0.6 })
+            if words.len() > 0 { assert mark.size > 0.0 && tall * 2.0 + 2.0 < mark.gap }
+            assert half * along + tall * up <= width / 2.0 && half * up + tall * along <= height / 2.0
+        }
+    }
+    let card = palang(243.0, 153.0, 2.0, short, 0.28)
+    assert card.split == 0 && card.size > 14.0 && card.size < 24.0
+    assert palang(243.0, 153.0, 2.0, lengthy, 0.28).split == 7
+    assert palang(243.0, 153.0, 2.0, single, 0.28).split == 0
+}
+
+test "a click makes room for a card, upright as the page is seen" {
+    let page = Cell { x: 10.0, y: 20.0, width: 500.0, height: 700.0 }
+    let level = card(260.0, 370.0, page, 0)
+    assert level.x == 138.5 && level.y == 293.5 && level.width == 243.0 && level.height == 153.0
+    let turned = card(20.0, 700.0, page, 270)
+    assert turned.x == 10.0 && turned.y == 477.0 && turned.width == 153.0 && turned.height == 243.0
+    let small = card(0.0, 0.0, Cell { x: 0.0, y: 0.0, width: 121.5, height: 400.0 }, 0)
+    assert small.x == 0.0 && small.y == 0.0 && small.width == 121.5 && small.height == 76.5
+}
+
 // Round the corners a mouse leaves in a stroke. `points` holds x and y pairs. `out` takes four times as many, less three
 // pairs: the curve goes through every point, eased a little toward its neighbors first. Return -1 for a wrong size.
 @export("weaver_smooth")

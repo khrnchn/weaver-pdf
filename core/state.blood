@@ -149,6 +149,7 @@ test "a window's parts fill it, make room for find and drop what does not fit" {
 
 // What the style bar describes. `marked` is false for an annotation that came with the file, and then `worded` tells
 // whether it has text to edit. `kind` counts from highlight, underline, strikeout, note, text, to pen and other shapes.
+// A cross-mark is 11.
 @repr(C) @derive(Copy)
 pub struct Styled {
     selecting: bool, retyping: bool, editing: bool, picked: bool, replacing: bool
@@ -172,7 +173,7 @@ pub fn style(move now: Styled, mut caption: i32) -> u32 {
         if now.kind >= 4 { bits = bits | 8 }
         if words { bits = bits | 16 }
     }
-    if now.picked && (if now.marked { now.kind == 3 || now.kind == 4 } else { now.worded }) { bits = bits | 32 }
+    if now.picked && (if now.marked { now.kind == 3 || now.kind == 4 || now.kind == 11 } else { now.worded }) { bits = bits | 32 }
     if now.picked { bits = bits | 64 }
     bits
 }
@@ -211,6 +212,7 @@ test "the style bar offers what the mark has and centers itself on whole points"
     assert style(cover, mut caption) == 127 && caption == 3
     assert style(Styled { page: 519.0, ..cover }, mut caption) == 99 && caption == 1
     assert style(Styled { replacing: true, page: 430.0, ..cover }, mut caption) == 125 && caption == 2
+    assert style(Styled { picked: true, marked: true, kind: 11, ..blank }, mut caption) == 111
     // An annotation that came with the file can be deleted, and edited if it has text.
     assert style(Styled { picked: true, ..blank }, mut caption) == 67
     assert style(Styled { picked: true, worded: true, ..blank }, mut caption) == 99

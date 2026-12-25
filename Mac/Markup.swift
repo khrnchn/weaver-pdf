@@ -10,8 +10,9 @@ extension CGRect {
 
 // Geometry is in PDF page coordinates, so marks follow their source page through reordering.
 struct Markup: Equatable {
-    enum Kind: String, CaseIterable { case highlight, underline, strikeout, note, text, pen, box, signature, check, image, redact }
+    enum Kind: String, CaseIterable { case highlight, underline, strikeout, note, text, pen, box, signature, check, image, redact, palang }
     static let textInset: CGFloat = 2
+    static let palangFont = "Helvetica-Bold"
 
     var id = UUID()
     var kind: Kind
@@ -28,7 +29,7 @@ struct Markup: Equatable {
     var strokes = [[CGPoint]]()    // Normalized to rect, so resizing scales the ink.
     var picture: CGImage?          // An image, or a signature that was typed or photographed.
 
-    var resizable: Bool { [.text, .pen, .box, .signature, .check, .image, .redact].contains(kind) }
+    var resizable: Bool { [.text, .pen, .box, .signature, .check, .image, .redact, .palang].contains(kind) }
     // Ink and pictures keep their proportions.
     var keepsShape: Bool { picture != nil || [.pen, .signature, .check].contains(kind) }
     var title: String {
@@ -38,6 +39,7 @@ struct Markup: Equatable {
         case .pen: return "Drawing"
         case .box: return "Rectangle"
         case .redact: return "Redaction, removed for good when you export"
+        case .palang: return "Palang, part of the page once you export"
         default: return kind.rawValue.capitalized
         }
     }
@@ -56,13 +58,19 @@ struct Markup: Equatable {
 
     func annotation() -> MarkAnnotation {
         let types: [Kind: PDFAnnotationSubtype] = [.highlight: .highlight, .underline: .underline, .strikeout: .strikeOut,
-                                                   .note: .text, .text: .freeText, .pen: .ink, .signature: .ink, .check: .ink, .box: .square, .image: .stamp, .redact: .square]
+                                                   .note: .text, .text: .freeText, .pen: .ink, .signature: .ink, .check: .ink, .box: .square, .image: .stamp, .redact: .square, .palang: .stamp]
         let result = MarkAnnotation(bounds: rect, forType: picture == nil ? types[kind]! : .stamp, withProperties: nil)
         result.mark = self
         // PDFKit signs new annotations with the full name on the account.
         result.userName = nil
         if picture != nil || kind == .redact { return result }
         result.color = color
+        if kind == .palang {
+            _ = result.setValue(text, forAnnotationKey: .palang)
+            _ = result.setValue(turn, forAnnotationKey: .palangTurn)
+            _ = result.setValue(size, forAnnotationKey: .palangLine)
+            return result
+        }
         switch kind {
         case .highlight, .underline, .strikeout:
             if kind == .highlight { result.color = color.withAlphaComponent(0.45) }
@@ -71,7 +79,7 @@ struct Markup: Equatable {
                 return [CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY),
                         CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY)].map { NSValue(point: $0) }
             }
-        case .image, .redact: break
+        case .image, .redact, .palang: break
         case .note:
             result.contents = text
             result.iconType = .note
@@ -111,7 +119,7 @@ final class MarkAnnotation: PDFAnnotation {
 
     // PDFKit stores this drawing in the exported file, so rotated and covering text survives in other readers.
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
-        guard let mark, mark.kind == .text || mark.kind == .redact || mark.picture != nil else { super.draw(with: box, in: context); return }
+        guard let mark, mark.kind == .text || mark.kind == .redact || mark.kind == .palang || mark.picture != nil else { super.draw(with: box, in: context); return }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
         context.saveGState()
@@ -129,6 +137,7 @@ final class MarkAnnotation: PDFAnnotation {
         }
         context.translateBy(x: bounds.midX, y: bounds.midY)
         context.rotate(by: CGFloat(mark.turn) * .pi / 180)
+        if mark.kind == .palang { mark.drawPalang(in: context) }
         let size = mark.turn % 180 == 0 ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
         if let picture = mark.picture {
             context.interpolationQuality = .high

@@ -69,6 +69,8 @@ Neither one is redaction. To remove private information, use **Redact**.
 
 **Redact** on the Pages tab blacks out what you drag over. Search for a word and choose Markup → Redact All Matches to mark every match at once. The marks are removed for good when you export: each marked page becomes a 300 dpi picture with nothing under the black boxes, and its other words are read back so they stay searchable. If the hidden words still appear on another page, in the bookmarks or in the title, Weaver says where. It cannot find them inside images or attachments, so check the exported copy before you share it.
 
+**Palang** on the Comment tab cross-marks a copy of an IC or another document, to show the one purpose it was given for. Type what the copy is for, such as "Untuk Kegunaan PDRM Sahaja", with today's date if you like. Then drag over the card, or click its middle. Weaver draws two parallel lines across it with the words between them, and long wording shrinks or moves to two rows. You can move, resize, recolor and copy it like other marks, and double-click it to change the words. When you export, it becomes part of the page, so a PDF reader cannot pick it and delete it. Text, form fields and links on the page stay as they were. Someone with a PDF editor could still take it apart.
+
 **Image** adds a picture to the page. You can also paste one or drop it on the page. It keeps its full resolution.
 
 On the Pages tab, **Blank Page** adds a page after the current one, and **Numbers** puts a page number at the foot of every page. Use Numbers again after you move pages and it replaces the old ones.
@@ -142,7 +144,8 @@ Weaver's logic is written in [Blood](https://github.com/anomalyco/blood) and bui
 | `core/text.blood` | Edits page text, and finds the lines and boxes a page draws |
 | `core/word.blood` | Finds paragraphs, columns and tables on a page and writes Word files |
 | `core/forms.blood` | Writes filled form fields and checks required ones |
-| `core/rules.blood`, `core/geometry.blood` | Snap text and ticks to lines and boxes, resize, zoom and fit |
+| `core/rules.blood`, `core/geometry.blood` | Snap text and ticks to lines and boxes, lay out cross-marks, resize, zoom and fit |
+| `core/burn.blood` | Makes cross-marks part of the page in an exported copy |
 | `core/lib.blood` | Page order, rotation, extraction and ink |
 | `core/state.blood` | Which commands are available, window layout, bookmark targets and scan text |
 | `core/compress.blood` | Size limits and finding changed areas |

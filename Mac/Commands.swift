@@ -112,6 +112,7 @@ extension Reader: NSMenuItemValidation {
         add(menu, "Arrow", #selector(arrowTool))
         add(menu, "Line", #selector(lineTool))
         add(menu, "Rectangle", #selector(boxTool))
+        add(menu, "Palang…", #selector(palangTool))
         menu.addItem(.separator())
         add(menu, "Check Mark", #selector(tick))
         add(menu, "Cross", #selector(cross))
@@ -161,7 +162,7 @@ extension Reader: NSMenuItemValidation {
         #selector(choose): 0, #selector(importImages): 0, #selector(recognize): 2, #selector(editTool): 3, #selector(redact): 3, #selector(redactMatches): 16,
         #selector(note): 4, #selector(sign): 4, #selector(addImage): 4, #selector(tick): 4, #selector(cross): 4, #selector(dateTool): 4,
         #selector(highlight): 4, #selector(underline): 4, #selector(strikeout): 4, #selector(textTool): 4,
-        #selector(penTool): 4, #selector(arrowTool): 4, #selector(lineTool): 4, #selector(addNumbers): 4, #selector(addBlank): 10, #selector(boxTool): 4, #selector(deletePicked): 5, #selector(editPicked): 5,
+        #selector(penTool): 4, #selector(arrowTool): 4, #selector(lineTool): 4, #selector(addNumbers): 4, #selector(addBlank): 10, #selector(boxTool): 4, #selector(palangTool): 4, #selector(deletePicked): 5, #selector(editPicked): 5,
         #selector(duplicatePicked): 5, #selector(repeatPicked): 5,
         #selector(undo): 6, #selector(menuUndo): 6, #selector(redo): 7, #selector(menuRedo): 7,
         #selector(earlier): 8, #selector(later): 9, #selector(combine): 10, #selector(extract): 10, #selector(rotate): 10,
