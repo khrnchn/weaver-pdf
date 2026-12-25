@@ -230,7 +230,7 @@ extension Reader {
         railBox.addSubview(rail)
         for item in [header, ribbon, findBar, railBox, view, status, styleBar, welcome] { root.addSubview(item) }
 
-        welcome.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        welcome.frame = NSRect(x: 0, y: 0, width: 400, height: 338)
         welcome.orientation = .vertical
         welcome.spacing = 9
         let mark = Mark()
@@ -246,10 +246,14 @@ extension Reader {
         start.bezelColor = .shell
         start.keyEquivalent = "\r"
         start.widthAnchor.constraint(equalToConstant: 146).isActive = true
-        let hint = NSTextField(labelWithString: "⌘O  ·  Files stay on your Mac")
+        let hint = NSTextField(labelWithString: "Files stay on your Mac")
         hint.font = .systemFont(ofSize: 12, weight: .regular)
         hint.textColor = .muted
-        for item in [mark, title, detail, start, hint] { welcome.addArrangedSubview(item) }
+        let card = NSButton(title: "Copy an IC…", target: self, action: #selector(copyCard))
+        card.controlSize = .large
+        card.toolTip = "Put photos of both sides on one A4 page, cross-marked with a purpose"
+        card.widthAnchor.constraint(equalToConstant: 146).isActive = true
+        for item in [mark, title, detail, start, card, hint] { welcome.addArrangedSubview(item) }
         welcome.setCustomSpacing(22, after: detail)
         welcome.setCustomSpacing(18, after: mark)
 

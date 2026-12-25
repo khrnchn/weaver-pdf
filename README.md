@@ -69,6 +69,8 @@ Neither one is redaction. To remove private information, use **Redact**.
 
 **Redact** on the Pages tab blacks out what you drag over. Search for a word and choose Markup → Redact All Matches to mark every match at once. The marks are removed for good when you export: each marked page becomes a 300 dpi picture with nothing under the black boxes, and its other words are read back so they stay searchable. If the hidden words still appear on another page, in the bookmarks or in the title, Weaver says where. It cannot find them inside images or attachments, so check the exported copy before you share it.
 
+**Copy an IC** on the start screen and in the File menu makes a photocopy from phone photos. Choose a photo of the front, and of the back if you need it. Weaver finds the card, straightens it, and puts both sides on one A4 page at their real size, already cross-marked with the purpose you type. Drag a corner if the card was not found exactly. The photos never leave your Mac.
+
 **Palang** on the Comment tab cross-marks a copy of an IC or another document, to show the one purpose it was given for. Type what the copy is for, such as "Untuk Kegunaan PDRM Sahaja", with today's date if you like. Then drag over the card, or click its middle. Weaver draws two parallel lines across it with the words between them, and long wording shrinks or moves to two rows. You can move, resize, recolor and copy it like other marks, and double-click it to change the words. When you export, it becomes part of the page, so a PDF reader cannot pick it and delete it. A photo, shape or text box it crosses goes into the page with it, so nothing can be lifted off to show a clean copy. Text and links on the page stay as they were. Form fields stay fillable, so they show on top of the mark. Someone with a PDF editor could still take it apart.
 
 **Image** adds a picture to the page. You can also paste one or drop it on the page. It keeps its full resolution.
@@ -145,6 +147,7 @@ Weaver's logic is written in [Blood](https://github.com/anomalyco/blood) and bui
 | `core/word.blood` | Finds paragraphs, columns and tables on a page and writes Word files |
 | `core/forms.blood` | Writes filled form fields and checks required ones |
 | `core/rules.blood`, `core/geometry.blood` | Snap text and ticks to lines and boxes, lay out cross-marks, resize, zoom and fit |
+| `core/card.blood` | Finds an identity card in a photo, straightens it and places it on the page |
 | `core/burn.blood` | Makes cross-marks part of the page in an exported copy |
 | `core/lib.blood` | Page order, rotation, extraction and ink |
 | `core/state.blood` | Which commands are available, window layout, bookmark targets and scan text |

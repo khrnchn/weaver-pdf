@@ -23,6 +23,7 @@ extension Reader: NSMenuItemValidation {
         recent.delegate = desk
         file.addItem(withTitle: "Open Recent", action: nil, keyEquivalent: "").submenu = recent
         add(file, "Create PDF from Images…", #selector(importImages))
+        add(file, "Copy an IC…", #selector(copyCard))
         add(file, "Append PDFs…", #selector(combine), "o", [.command, .shift])
         add(file, "Extract Selected Pages…", #selector(extract), "e", [.command, .shift])
         add(file, "Split Before Selected Pages…", #selector(splitCopy))
@@ -159,7 +160,7 @@ extension Reader: NSMenuItemValidation {
 
     // Commands that need more than an open document, by their bit in weaver_commands. The others have bit 1.
     static let commandBits: [Selector: UInt32] = [
-        #selector(choose): 0, #selector(importImages): 0, #selector(recognize): 2, #selector(editTool): 3, #selector(redact): 3, #selector(redactMatches): 16,
+        #selector(choose): 0, #selector(importImages): 0, #selector(copyCard): 0, #selector(recognize): 2, #selector(editTool): 3, #selector(redact): 3, #selector(redactMatches): 16,
         #selector(note): 4, #selector(sign): 4, #selector(addImage): 4, #selector(tick): 4, #selector(cross): 4, #selector(dateTool): 4,
         #selector(highlight): 4, #selector(underline): 4, #selector(strikeout): 4, #selector(textTool): 4,
         #selector(penTool): 4, #selector(arrowTool): 4, #selector(lineTool): 4, #selector(addNumbers): 4, #selector(addBlank): 10, #selector(boxTool): 4, #selector(palangTool): 4, #selector(deletePicked): 5, #selector(editPicked): 5,

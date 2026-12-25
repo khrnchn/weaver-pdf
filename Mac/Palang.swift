@@ -15,6 +15,7 @@ final class PurposeSheet: NSView, NSComboBoxDelegate {
     let purpose = PurposeField(frame: NSRect(x: 0, y: 30, width: 320, height: 26))
     let dated = NSButton(checkboxWithTitle: "Add today’s date", target: nil, action: nil)
     weak var confirm: NSButton?
+    var onChange: (() -> Void)?
 
     init(_ text: String, dated on: Bool?) {
         super.init(frame: NSRect(x: 0, y: 0, width: 320, height: on == nil ? 28 : 58))
@@ -33,7 +34,11 @@ final class PurposeSheet: NSView, NSComboBoxDelegate {
 
     var words: String { purpose.stringValue.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
     // The dots stand for a name still to be typed.
-    func check() { confirm?.isEnabled = !words.isEmpty && !words.contains("...") && !words.contains("…") }
+    var ready: Bool { !words.isEmpty && !words.contains("...") && !words.contains("…") }
+    func check() {
+        confirm?.isEnabled = ready
+        onChange?()
+    }
 
     func controlTextDidChange(_ note: Notification) { check() }
     func comboBoxSelectionDidChange(_ note: Notification) {
@@ -46,14 +51,24 @@ final class PurposeSheet: NSView, NSComboBoxDelegate {
 extension Reader {
     @objc func palangTool() {
         view.finishEditing()
-        // Tests must not read or change what the person running them used last.
-        let saved = arguments.first == "--ui-test" ? nil : UserDefaults.standard
-        let sheet = PurposeSheet(saved?.string(forKey: "PalangPurpose") ?? "Untuk Kegunaan ... Sahaja", dated: saved?.object(forKey: "PalangDated") as? Bool ?? true)
+        let sheet = savedPurpose()
         guard purposeAlert(sheet, "Continue").runModal() == .alertFirstButtonReturn else { return }
-        saved?.set(sheet.words, forKey: "PalangPurpose")
-        saved?.set(sheet.dated.state == .on, forKey: "PalangDated")
-        purpose = sheet.words + (sheet.dated.state == .on ? ", " + today(boxes: 0) : "")
+        purpose = keep(sheet)
         use(.palang)
+    }
+
+    // Tests must not read or change what the person running them used last.
+    private var purposeStore: UserDefaults? { arguments.first == "--ui-test" ? nil : .standard }
+
+    func savedPurpose() -> PurposeSheet {
+        PurposeSheet(purposeStore?.string(forKey: "PalangPurpose") ?? "Untuk Kegunaan ... Sahaja", dated: purposeStore?.object(forKey: "PalangDated") as? Bool ?? true)
+    }
+
+    // Remember what was typed for the next time, and return the words to write.
+    func keep(_ sheet: PurposeSheet) -> String {
+        purposeStore?.set(sheet.words, forKey: "PalangPurpose")
+        purposeStore?.set(sheet.dated.state == .on, forKey: "PalangDated")
+        return sheet.words + (sheet.dated.state == .on ? ", " + today(boxes: 0) : "")
     }
 
     func editPalang(_ pick: Pick, _ mark: Markup) {

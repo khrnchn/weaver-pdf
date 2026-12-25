@@ -1,0 +1,499 @@
+namespace core
+
+// The average color of each square of pixels, as red, green and blue.
+struct Small { cell: u64, across: u64, down: u64, color: Vec<f32> }
+
+@derive(Copy)
+struct Spot { x: f64, y: f64 }
+
+const CARD: f64 = 1.586     // The width of an identity card over its height.
+
+fn turn_of(a: Spot, b: Spot, c: Spot) -> f64 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+fn gap(a: Spot, b: Spot) -> f64 { std.f64.hypot(b.x - a.x, b.y - a.y) }
+
+fn area_of(points: [Spot]) -> f64 {
+    let sum = 0.0f64
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = points[(i + 1) % points.len()]
+        sum += a.x * b.y - b.x * a.y
+    }
+    sum.abs() / 2.0
+}
+
+fn shrink_photo(pixels: [u8], row_bytes: u64, width: u64, height: u64, most: u64) -> Small {
+    let cell = (std.num.max(width, height) + most - 1) / most
+    let across = width / cell
+    let down = height / cell
+    let color: Vec<f32> = Vec.with_capacity<f32>(across * down * 3)
+    // A few pixels stand for a large square.
+    let step = std.num.max(cell / 4, 1)
+    for j in 0..down {
+        for i in 0..across {
+            let sum: [u32; 3] = [0, 0, 0]
+            let count: u32 = 0
+            let y = j * cell
+            while y < j * cell + cell {
+                let x = i * cell
+                while x < i * cell + cell {
+                    let at = y * row_bytes + x * 4
+                    for c in 0..3u64 { sum[c] += pixels[at + c].to_u32() }
+                    count += 1
+                    x += step
+                }
+                y += step
+            }
+            for c in 0..3u64 { color.push(sum[c].to_f32() / count.to_f32()) }
+        }
+    }
+    Small { cell, across, down, color }
+}
+
+// Spread from the picture's border over everything that looks like the table, then return the outline of the largest
+// thing left. The table's color may drift slowly, as light does.
+fn outline(photo: Small, tolerance: f32) -> Vec<Spot> {
+    let total = photo.across * photo.down
+    let table: Vec<bool> = Vec.filled(total, false)
+    let near = photo.color.view_of().to_vec()
+    let waiting: Vec<u64> = []
+    for i in 0..total {
+        let x = i % photo.across
+        let y = i / photo.across
+        if x == 0 || y == 0 || x + 1 == photo.across || y + 1 == photo.down {
+            table[i] = true
+            waiting.push(i)
+        }
+    }
+    let next: u64 = 0
+    while next < waiting.len() {
+        let i = waiting[next]
+        next += 1
+        let x = i % photo.across
+        let y = i / photo.across
+        for side in 0..4u64 {
+            if side == 0 && x == 0 || side == 1 && x + 1 == photo.across || side == 2 && y == 0 || side == 3 && y + 1 == photo.down { continue }
+            let j = if side == 0 { i - 1 } else if side == 1 { i + 1 } else if side == 2 { i - photo.across } else { i + photo.across }
+            if table[j] { continue }
+            let off: f32 = 0.0
+            for c in 0..3u64 {
+                let d = photo.color[j * 3 + c] - near[i * 3 + c]
+                off = std.f32.max(off, if d < 0.0 { -d } else { d })
+            }
+            if off > tolerance { continue }
+            table[j] = true
+            for c in 0..3u64 { near[j * 3 + c] = near[i * 3 + c] * 0.85 + photo.color[j * 3 + c] * 0.15 }
+            waiting.push(j)
+        }
+    }
+    let best: Vec<u64> = []
+    for first in 0..total {
+        if table[first] { continue }
+        table[first] = true
+        let part: Vec<u64> = [first]
+        let k: u64 = 0
+        while k < part.len() {
+            let i = part[k]
+            k += 1
+            // The border always belongs to the table, so every neighbor exists.
+            for j in [i - 1, i + 1, i - photo.across, i + photo.across] {
+                if !table[j] {
+                    table[j] = true
+                    part.push(j)
+                }
+            }
+        }
+        if part.len() > best.len() { best = part }
+    }
+    let low: Vec<u64> = Vec.filled(photo.down, photo.across)
+    let high: Vec<u64> = Vec.filled(photo.down, 0)
+    let top: Vec<u64> = Vec.filled(photo.across, photo.down)
+    let bottom: Vec<u64> = Vec.filled(photo.across, 0)
+    for i in best {
+        let x = i % photo.across
+        let y = i / photo.across
+        low[y] = std.num.min(low[y], x)
+        high[y] = std.num.max(high[y], x)
+        top[x] = std.num.min(top[x], y)
+        bottom[x] = std.num.max(bottom[x], y)
+    }
+    let edge: Vec<Spot> = []
+    for y in 0..photo.down {
+        if low[y] == photo.across { continue }
+        edge.push(Spot { x: low[y].to_f64() + 0.5, y: y.to_f64() + 0.5 })
+        edge.push(Spot { x: high[y].to_f64() + 0.5, y: y.to_f64() + 0.5 })
+    }
+    for x in 0..photo.across {
+        if top[x] == photo.down { continue }
+        edge.push(Spot { x: x.to_f64() + 0.5, y: top[x].to_f64() + 0.5 })
+        edge.push(Spot { x: x.to_f64() + 0.5, y: bottom[x].to_f64() + 0.5 })
+    }
+    edge
+}
+
+// The points of the tightest band around all others, in order.
+fn hull_of(points: [Spot]) -> Vec<Spot> {
+    let sorted = points.to_vec()
+    sorted.sort_by { a, b => match a.x.cmp(b.x) { .Equal => a.y.cmp(b.y), other => other } }
+    let hull: Vec<Spot> = []
+    for back in [false, true] {
+        let start = hull.len()
+        for i in 0..sorted.len() {
+            let p = sorted[if back { sorted.len() - 1 - i } else { i }]
+            while hull.len() >= start + 2 && turn_of(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 { hull.truncate(hull.len() - 1) }
+            hull.push(p)
+        }
+        hull.truncate(hull.len() - 1)
+    }
+    hull
+}
+
+// The four points of a band that hold the largest area.
+fn four_of(hull: [Spot]) -> Vec<Spot> {
+    let best = 0.0f64
+    let four: Vec<Spot> = []
+    for i in 0..hull.len() {
+        for k in (i + 2)..hull.len() {
+            let inner = i
+            let outer = k
+            let one = 0.0f64
+            let two = 0.0f64
+            for j in 0..hull.len() {
+                let size = turn_of(hull[i], hull[k], hull[j])
+                if j > i && j < k {
+                    if -size > one { one = -size
+                        inner = j }
+                } else if size > two { two = size
+                    outer = j }
+            }
+            if one > 0.0 && two > 0.0 && one + two > best {
+                best = one + two
+                four = [hull[i], hull[inner], hull[k], hull[outer]]
+            }
+        }
+    }
+    four
+}
+
+// Cards have round corners, so find the straight part of each side and see where neighboring sides would meet.
+fn sharpen(four: [Spot], edge: [Spot]) -> Vec<Spot> {
+    let sides: Vec<(Spot, Spot)> = []
+    for i in 0..4u64 {
+        let a = four[i]
+        let b = four[(i + 1) % 4]
+        let from = a
+        let to = b
+        for reach in [4.0f64, 1.5] {
+            let long = gap(from, to)
+            if long < 8.0 { return [] }
+            let ux = (to.x - from.x) / long
+            let uy = (to.y - from.y) / long
+            let n = 0.0f64
+            let sx = 0.0f64
+            let sy = 0.0f64
+            let held: Vec<Spot> = []
+            for p in edge {
+                let along = (p.x - from.x) * ux + (p.y - from.y) * uy
+                let off = (p.x - from.x) * uy - (p.y - from.y) * ux
+                if along > long * 0.12 && along < long * 0.88 && off.abs() < reach {
+                    held.push(p)
+                    n += 1.0
+                    sx += p.x
+                    sy += p.y
+                }
+            }
+            if n < 8.0 { return [] }
+            let xx = 0.0f64
+            let xy = 0.0f64
+            let yy = 0.0f64
+            for p in held {
+                xx += (p.x - sx / n) * (p.x - sx / n)
+                xy += (p.x - sx / n) * (p.y - sy / n)
+                yy += (p.y - sy / n) * (p.y - sy / n)
+            }
+            let angle = std.f64.atan2(2.0 * xy, xx - yy) / 2.0
+            let dx = std.f64.cos(angle)
+            let dy = std.f64.sin(angle)
+            let way = if dx * ux + dy * uy < 0.0 { -1.0 } else { 1.0 }
+            let middle = Spot { x: sx / n, y: sy / n }
+            from = Spot { x: middle.x - dx * way * long / 2.0, y: middle.y - dy * way * long / 2.0 }
+            to = Spot { x: middle.x + dx * way * long / 2.0, y: middle.y + dy * way * long / 2.0 }
+        }
+        sides.push((from, to))
+    }
+    meet(sides)
+}
+
+// The corners where each side crosses the one before it.
+fn meet(sides: [(Spot, Spot)]) -> Vec<Spot> {
+    let corners: Vec<Spot> = []
+    for i in 0..4u64 {
+        let (a, b) = sides[(i + 3) % 4]
+        let (c, d) = sides[i]
+        let slope = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x)
+        if slope.abs() < 0.001 { return [] }
+        let t = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / slope
+        corners.push(Spot { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
+    }
+    corners
+}
+
+// A shadow has a soft edge and a card a sharp one. Shift each end of each side, mostly inward, to where the colors on
+// both sides of it differ most along its whole length. Look up to `out` squares outward and `share` of the card's
+// size inward, comparing squares `apart` from the line. `strength` becomes how sharp the weakest side is, from 0 to 1.
+fn settle(photo: Small, four: [Spot], out: i64, share: f64, apart: f64, mut strength: f64) -> Vec<Spot> {
+    let middle = Spot { x: (four[0].x + four[1].x + four[2].x + four[3].x) / 4.0, y: (four[0].y + four[1].y + four[2].y + four[3].y) / 4.0 }
+    let sides: Vec<(Spot, Spot)> = []
+    strength = 1.0
+    for i in 0..4u64 {
+        let a = four[i]
+        let b = four[(i + 1) % 4]
+        let long = gap(a, b)
+        if long < 8.0 { return [] }
+        let nx = (a.y - b.y) / long
+        let ny = (b.x - a.x) / long
+        if (middle.x - a.x) * nx + (middle.y - a.y) * ny < 0.0 {
+            nx = -nx
+            ny = -ny
+        }
+        let steps = (std.f64.min(gap(b, four[(i + 2) % 4]), gap(a, four[(i + 3) % 4])) * share).to_i64() + out * 2
+        let best = -1.0
+        let line = (a, b)
+        for one in 0..steps {
+            for two in 0..steps {
+                let p = Spot { x: a.x + nx * (one - out).to_f64(), y: a.y + ny * (one - out).to_f64() }
+                let q = Spot { x: b.x + nx * (two - out).to_f64(), y: b.y + ny * (two - out).to_f64() }
+                let sum = 0.0f64
+                for k in 0..24u64 {
+                    let t = 0.1 + k.to_f64() * 0.8 / 23.0
+                    let x = p.x + (q.x - p.x) * t
+                    let y = p.y + (q.y - p.y) * t
+                    let inner = square(photo, x + nx * apart, y + ny * apart)
+                    let outer = square(photo, x - nx * apart, y - ny * apart)
+                    if inner < 0 || outer < 0 { continue }
+                    let off = 0.0f32
+                    for c in 0..3i64 {
+                        let d = photo.color[(inner + c).to_u64()] - photo.color[(outer + c).to_u64()]
+                        off = std.f32.max(off, if d < 0.0 { -d } else { d })
+                    }
+                    // Print inside the card can be strong, but not all along a side.
+                    sum += std.f32.min(off, 24.0).to_f64()
+                }
+                if sum > best {
+                    best = sum
+                    line = (p, q)
+                }
+            }
+        }
+        strength = std.f64.min(strength, best / 24.0 / 24.0)
+        sides.push(line)
+    }
+    meet(sides)
+}
+
+// Where the color of the square around a point starts, or -1 outside the photo.
+fn square(photo: Small, x: f64, y: f64) -> i64 {
+    if x < 0.0 || y < 0.0 || x >= photo.across.to_f64() || y >= photo.down.to_f64() { return -1 }
+    (y.to_i64() * photo.across.to_i64() + x.to_i64()) * 3
+}
+
+// Find an identity card in a photo. The pixels are rows of RGBA from the top down. Write the corners as x and y pairs in
+// pixels from the top left, clockwise from the one where the card's own top left most likely is. Return 1 if a card
+// was found. Otherwise return 0 and the corners of the whole picture, or -1 when the sizes do not fit the buffers.
+@export("weaver_find_card")
+pub fn find_card(pixels: [u8], row_bytes: u64, width: u64, height: u64, mut corners: [f64]) -> i32 {
+    if width < 32 || height < 32 || width > 30000 || height > 30000 || row_bytes > 1000000 || corners.len() != 8 { return -1 }
+    if row_bytes < width * 4 || pixels.len() < (height - 1) * row_bytes + width * 4 { return -1 }
+    let w = width.to_f64()
+    let h = height.to_f64()
+    let best: Vec<Spot> = [Spot { x: 0.0, y: 0.0 }, Spot { x: w, y: 0.0 }, Spot { x: w, y: h }, Spot { x: 0.0, y: h }]
+    let score = 0.0f64
+    let photo = shrink_photo(pixels, row_bytes, width, height, 320)
+    let room = (photo.across * photo.down).to_f64()
+    for tolerance in [3.0f32, 5.0, 8.0, 12.0, 18.0, 27.0, 40.0, 60.0] {
+        let edge = outline(photo, tolerance)
+        if edge.len() < 40 { continue }
+        let hull = hull_of(edge)
+        let whole = area_of(hull)
+        if whole < room * 0.06 { continue }
+        let four = four_of(hull)
+        if four.len() != 4 { continue }
+        let rough = sharpen(four, edge)
+        if rough.len() != 4 { continue }
+        let fill = std.f64.min(whole / area_of(rough), area_of(rough) / whole)
+        if fill < 0.9 { continue }
+        let sharp = 0.0f64
+        let exact = settle(photo, rough, 3, 0.15, 1.1, mut sharp)
+        if exact.len() != 4 { continue }
+        let a = gap(exact[0], exact[1]) + gap(exact[2], exact[3])
+        let b = gap(exact[1], exact[2]) + gap(exact[3], exact[0])
+        let shape = std.f64.max(a, b) / std.f64.max(1.0, std.f64.min(a, b))
+        let inside = true
+        for p in exact { if p.x < -6.0 || p.y < -6.0 || p.x > photo.across.to_f64() + 6.0 || p.y > photo.down.to_f64() + 6.0 { inside = false } }
+        if !inside || area_of(exact) < room * 0.06 || shape < 1.25 || shape > 2.0 { continue }
+        let now = fill + sharp - (shape - CARD).abs() * 0.3
+        if now <= score { continue }
+        score = now
+        best = [Spot { x: p.x * photo.cell.to_f64(), y: p.y * photo.cell.to_f64() } for p in exact]
+    }
+    if score > 0.0 {
+        // The corners are only as exact as the squares are small, so look again in finer ones.
+        let fine = shrink_photo(pixels, row_bytes, width, height, 1280)
+        let size = fine.cell.to_f64()
+        let sharp = 0.0f64
+        let near: Vec<Spot> = [Spot { x: p.x / size, y: p.y / size } for p in best]
+        let exact = settle(fine, near, (photo.cell * 2 / fine.cell + 1).to_i64(), 0.0, 1.6, mut sharp)
+        if exact.len() == 4 { best = [Spot { x: p.x * size, y: p.y * size } for p in exact] }
+        // Clockwise, as y grows downward.
+        let sum = 0.0f64
+        for i in 0..4u64 { sum += best[i].x * best[(i + 1) % 4].y - best[(i + 1) % 4].x * best[i].y }
+        if sum < 0.0 { best = [best[3], best[2], best[1], best[0]] }
+        let first: u64 = 0
+        let level = -1.0e9
+        for i in 0..4u64 {
+            let a = best[i]
+            let b = best[(i + 1) % 4]
+            let c = best[(i + 2) % 4]
+            // The card's top is a long side that runs to the right.
+            let right = (b.x - a.x) / gap(a, b)
+            if gap(a, b) > gap(b, c) && right > level {
+                level = right
+                first = i
+            }
+        }
+        best = [best[(first + i) % 4] for i in 0..4u64]
+    }
+    for i in 0..4u64 {
+        corners[i * 2] = std.f64.max(0.0, std.f64.min(w, best[i].x))
+        corners[i * 2 + 1] = std.f64.max(0.0, std.f64.min(h, best[i].y))
+    }
+    if score > 0.0 { 1 } else { 0 }
+}
+
+// Copy the area between four corners, clockwise from the top left, into a whole picture of its own as if seen from
+// straight above. Both pictures are rows of RGBA from the top down, and `out` has no space between its rows.
+@export("weaver_flatten")
+pub fn flatten(pixels: [u8], row_bytes: u64, width: u64, height: u64, corners: [f64], mut out: [u8], across: u64, down: u64) -> i32 {
+    if width < 2 || height < 2 || width > 30000 || height > 30000 || row_bytes > 1000000 || corners.len() != 8 { return -1 }
+    if row_bytes < width * 4 || pixels.len() < (height - 1) * row_bytes + width * 4 { return -1 }
+    if across < 2 || down < 2 || across > 10000 || down > 10000 || out.len() != across * down * 4 { return -1 }
+    for i in 0..8u64 { if !(corners[i].abs() < 1.0e6) { return -1 } }
+    let p = [Spot { x: corners[i * 2], y: corners[i * 2 + 1] } for i in 0..4u64]
+    for i in 0..4u64 { if turn_of(p[i], p[(i + 1) % 4], p[(i + 2) % 4]) <= 0.0 { return -1 } }
+    // The view that takes a square to the four corners.
+    let dx = p[0].x - p[1].x + p[2].x - p[3].x
+    let dy = p[0].y - p[1].y + p[2].y - p[3].y
+    let ax = p[1].x - p[2].x
+    let ay = p[1].y - p[2].y
+    let bx = p[3].x - p[2].x
+    let by = p[3].y - p[2].y
+    let base = ax * by - bx * ay
+    let g = (dx * by - bx * dy) / base
+    let k = (ax * dy - dx * ay) / base
+    let a = p[1].x - p[0].x + g * p[1].x
+    let b = p[3].x - p[0].x + k * p[3].x
+    let d = p[1].y - p[0].y + g * p[1].y
+    let e = p[3].y - p[0].y + k * p[3].y
+    // Look at more places for each pixel when the photo has more detail than fits.
+    let wide = std.f64.max(gap(p[0], p[1]) / across.to_f64(), gap(p[0], p[3]) / down.to_f64())
+    let looks = std.f64.max(1.0, std.f64.min(4.0, std.f64.ceil(wide))).to_u64()
+    let share = 1.0 / (looks * looks).to_f64()
+    let right = (width - 1).to_f64()
+    let bottom = (height - 1).to_f64()
+    for j in 0..down {
+        for i in 0..across {
+            let sum: [f64; 3] = [0.0, 0.0, 0.0]
+            for n in 0..looks {
+                let v = (j.to_f64() + (n.to_f64() + 0.5) / looks.to_f64()) / down.to_f64()
+                for m in 0..looks {
+                    let u = (i.to_f64() + (m.to_f64() + 0.5) / looks.to_f64()) / across.to_f64()
+                    let far = 1.0 + g * u + k * v
+                    let x = std.f64.max(0.0, std.f64.min(right, (a * u + b * v + p[0].x) / far - 0.5))
+                    let y = std.f64.max(0.0, std.f64.min(bottom, (d * u + e * v + p[0].y) / far - 0.5))
+                    let left = x.to_u64()
+                    let top = y.to_u64()
+                    let fx = x - left.to_f64()
+                    let fy = y - top.to_f64()
+                    let at = top * row_bytes + left * 4
+                    let beside: u64 = if left + 1 < width { 4 } else { 0 }
+                    let under = if top + 1 < height { row_bytes } else { 0 }
+                    for c in 0..3u64 {
+                        let upper = pixels[at + c].to_f64() * (1.0 - fx) + pixels[at + beside + c].to_f64() * fx
+                        let lower = pixels[at + under + c].to_f64() * (1.0 - fx) + pixels[at + under + beside + c].to_f64() * fx
+                        sum[c] += upper * (1.0 - fy) + lower * fy
+                    }
+                }
+            }
+            let at = (j * across + i) * 4
+            for c in 0..3u64 { out[at + c] = std.f64.round(sum[c] * share).to_u8() }
+            out[at + 3] = 255
+        }
+    }
+    0
+}
+
+// Where one or two cards go on a page at their real size, 85.6 by 54 mm: one above the other, a third of the way down.
+@export("weaver_cards")
+pub fn cards(move page: Cell, mut places: [Cell]) {
+    let width = 242.65
+    let height = 153.07
+    let space = 28.35
+    let count = places.len().to_f64()
+    let tall = count * height + (count - 1.0) * space
+    let top = page.y + page.height - std.f64.max(36.0, (page.height - tall) / 3.0)
+    for i in 0..places.len() {
+        places[i] = Cell { x: page.x + (page.width - width) / 2.0, y: top - height - i.to_f64() * (height + space), width, height }
+    }
+}
+
+test "cards keep their real size and stay on the page" {
+    let none = Cell { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    let page = Cell { x: 0.0, y: 0.0, width: 595.28, height: 841.89 }
+    let two: [Cell; 2] = [none, none]
+    cards(page, mut two)
+    assert (two[0].width - 85.6 * 72.0 / 25.4).abs() < 0.01 && two[0].x > 176.0 && two[0].x < 176.5
+    assert two[1].y > 300.0 && (two[0].y - two[1].y - 181.42).abs() < 0.01 && two[0].y + two[0].height < 806.0
+}
+
+// A gray card with a red corner at its top left, on a table that gets lighter to the right.
+fn scene(width: u64, height: u64, corners: [Spot]) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.filled(width * height * 4, 255)
+    for y in 0..height {
+        for x in 0..width {
+            let p = Spot { x: x.to_f64() + 0.5, y: y.to_f64() + 0.5 }
+            let inside = true
+            for i in 0..4u64 { if turn_of(corners[i], corners[(i + 1) % 4], p) < 0.0 { inside = false } }
+            let near = gap(p, corners[0]) < gap(corners[0], corners[1]) * 0.2
+            let table = (90 + x * 40 / width).to_u8()
+            let at = (y * width + x) * 4
+            for c in 0..3u64 { pixels[at + c] = if !inside { table } else if near && c > 0 { 60 } else { 205 } }
+        }
+    }
+    pixels
+}
+
+test "a card is found where it lies and comes out straight" {
+    for turned in [[Spot { x: 90.0, y: 70.0 }, Spot { x: 520.0, y: 95.0 }, Spot { x: 505.0, y: 360.0 }, Spot { x: 75.0, y: 340.0 }],
+        [Spot { x: 150.0, y: 60.0 }, Spot { x: 500.0, y: 200.0 }, Spot { x: 415.0, y: 415.0 }, Spot { x: 65.0, y: 275.0 }]] {
+        let pixels = scene(640, 480, turned)
+        let found: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        assert find_card(pixels, 2560, 640, 480, mut found) == 1
+        for i in 0..4u64 { assert std.f64.hypot(found[i * 2] - turned[i].x, found[i * 2 + 1] - turned[i].y) < 4.0 }
+        let out: Vec<u8> = Vec.filled(160 * 100 * 4, 0)
+        assert flatten(pixels, 2560, 640, 480, found, mut out, 160, 100) == 0
+        // Red at the top left, gray in the other corners.
+        assert out[(8 * 160 + 8) * 4] == 205 && out[(8 * 160 + 8) * 4 + 1] == 60
+        for (x, y) in [(151u64, 8u64), (151, 91), (8, 91), (80, 50)] { assert out[(y * 160 + x) * 4 + 1] == 205 }
+    }
+}
+
+test "a picture without a card gives its own corners, and wrong sizes are refused" {
+    let plain: Vec<u8> = Vec.filled(64 * 48 * 4, 200)
+    let found: [f64; 8] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    assert find_card(plain, 256, 64, 48, mut found) == 0
+    assert found[0] == 0.0 && found[2] == 64.0 && found[5] == 48.0
+    assert find_card(plain, 255, 64, 48, mut found) == -1 && find_card(plain, 256, 64, 49, mut found) == -1
+    let out: Vec<u8> = Vec.filled(16, 0)
+    assert flatten(plain, 256, 64, 48, [0.0, 0.0, 9.0, 9.0, 9.0, 0.0, 0.0, 9.0], mut out, 2, 2) == -1
+    assert flatten(plain, 256, 64, 48, found, mut out, 2, 3) == -1
+    assert flatten(plain, 256, 64, 48, found, mut out, 2, 2) == 0 && out[0] == 200
+}
