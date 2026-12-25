@@ -100,16 +100,19 @@ struct PDFOutput {
         guard let check = PDFDocument(data: data), !check.isLocked, check.pageCount == pages else {
             throw FileProblem.verification
         }
+        // Cross-marks only have their final form once exported.
+        let crossed = (0..<pages).contains { doc.page(at: $0)!.annotations.contains(where: \.isPalang) }
+        guard let before = crossed ? PDFDocument(data: original) : doc else { throw FileProblem.verification }
         for i in 0..<pages {
             guard let page = check.page(at: i), !page.bounds(for: .mediaBox).isEmpty else {
                 throw FileProblem.verification
             }
-            guard let source = doc.page(at: i), source.formValues == page.formValues else {
+            guard let source = before.page(at: i), source.formValues == page.formValues else {
                 throw FileProblem.verification
             }
             if compress || filter != nil {
                 guard source.rotation == page.rotation,
-                      source.annotations.filter({ $0.type != "Popup" && !$0.isPalang }).count ==
+                      source.annotations.filter({ $0.type != "Popup" }).count ==
                         page.annotations.filter({ $0.type != "Popup" }).count else { throw FileProblem.verification }
                 var before = source.string ?? "", after = page.string ?? ""
                 let kept = before.withUTF8 { old in after.withUTF8 { weaver_kept_text(old.baseAddress, old.count, $0.baseAddress, $0.count) } }

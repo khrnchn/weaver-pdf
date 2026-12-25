@@ -1,7 +1,8 @@
 namespace core
 
-// Turn cross-marks from annotations, which any reader can pick and delete, into part of their pages. Other annotations
-// and what the page already draws stay as they are. Null if the file cannot take it, such as when it
+// Turn cross-marks from annotations, which any reader can pick and delete, into part of their pages. Pictures, shapes
+// and text boxes under a cross-mark go with it, since annotations always cover the page. Other annotations and what
+// the page already draws stay as they are. Null if the file cannot take it, such as when it
 // is encrypted, or does not hold as many cross-marks as `expected`.
 @export("weaver_burn")
 pub fn burn(data: [u8], expected: u64, mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
@@ -24,18 +25,44 @@ fn burned(data: [u8], expected: u64) -> std.bytes.Bytes fails { core.pdf.TextPro
         paint.push_str("\nQ\n")
         let serial: u64 = 0
         let marks: u64 = 0
-        for item in file.list(file.resolve(file.get(page, "Annots"))).to_vec() {
+        let gone: Vec<u64> = []
+        let items = file.list(file.resolve(file.get(page, "Annots"))).to_vec()
+        for n in 0..items.len() {
+            let item = items[n]
             let mark = file.resolve(item)
-            if file.get(mark, "WeaverPalang") is .None {
+            let crossing = !(file.get(mark, "WeaverPalang") is .None)
+            let under = false
+            let kind = file.get(mark, "Subtype")
+            // Bits 2 and 6 hide it.
+            let flags = if file.get(mark, "F") is .Number(value) { std.f64.max(0.0, std.f64.min(value, 65535.0)).to_u64() } else { 0u64 }
+            if !crossing && flags & 34 == 0 && (file.is_name(kind, "Stamp") || file.is_name(kind, "FreeText") || file.is_name(kind, "Square") || file.is_name(kind, "Circle")) {
+                let a = numbers(file, file.get(mark, "Rect"), 4)
+                for later in items.view_of()[(n + 1)..] {
+                    let other = file.resolve(later)
+                    let b = numbers(file, file.get(other, "Rect"), 4)
+                    if file.get(other, "WeaverPalang") is .None || a.len() != 4 || b.len() != 4 { continue }
+                    if std.f64.min(a[0], a[2]) < std.f64.max(b[0], b[2]) && std.f64.min(b[0], b[2]) < std.f64.max(a[0], a[2])
+                        && std.f64.min(a[1], a[3]) < std.f64.max(b[1], b[3]) && std.f64.min(b[1], b[3]) < std.f64.max(a[1], a[3]) { under = true }
+                }
+            }
+            if !crossing && !under {
                 kept.push(item)
                 continue
             }
-            let .Ref(drawing) = file.get(file.resolve(file.get(mark, "AP")), "N") else { fail problem }
+            let .Ref(drawing) = file.get(file.resolve(file.get(mark, "AP")), "N") else {
+                if crossing { fail problem }
+                kept.push(item)
+                continue
+            }
             let form = file.head(drawing)
             let frame = numbers(file, file.get(mark, "Rect"), 4)
             let box = numbers(file, file.get(form, "BBox"), 4)
             let matrix = numbers(file, file.get(form, "Matrix"), 6)
-            if frame.len() != 4 || box.len() != 4 || !(resources is .Dict(_)) { fail problem }
+            if frame.len() != 4 || box.len() != 4 || !(resources is .Dict(_)) {
+                if crossing { fail problem }
+                kept.push(item)
+                continue
+            }
             if matrix.len() != 6 { matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }
             // The drawing's own matrix applies first. What its box covers after that is fitted to the mark's place.
             let x = [box[0] * matrix[0], box[2] * matrix[0], box[1] * matrix[2], box[3] * matrix[2]]
@@ -44,7 +71,11 @@ fn burned(data: [u8], expected: u64) -> std.bytes.Bytes fails { core.pdf.TextPro
             let right = matrix[4] + std.f64.max(x[0], x[1]) + std.f64.max(x[2], x[3])
             let bottom = matrix[5] + std.f64.min(y[0], y[1]) + std.f64.min(y[2], y[3])
             let top = matrix[5] + std.f64.max(y[0], y[1]) + std.f64.max(y[2], y[3])
-            if !(right > left) || !(top > bottom) { fail problem }
+            if !(right > left) || !(top > bottom) {
+                if crossing { fail problem }
+                kept.push(item)
+                continue
+            }
             let wide = std.f64.abs(frame[2] - frame[0]) / (right - left)
             let high = std.f64.abs(frame[3] - frame[1]) / (top - bottom)
 
@@ -59,11 +90,12 @@ fn burned(data: [u8], expected: u64) -> std.bytes.Bytes fails { core.pdf.TextPro
             paint.push_str("cm /WeaverPalang$serial Do Q\n")
             // Leave no copy of the annotation behind.
             if item is .Ref(old) {
+                gone.push(old)
                 let i = file.index(old) ?? 0
                 file.objects[i].head = .Word(file.text("null"))
                 file.objects[i].stream = .None
             }
-            marks += 1
+            if crossing { marks += 1 }
         }
         if marks == 0 { continue }
         total += marks
@@ -73,6 +105,12 @@ fn burned(data: [u8], expected: u64) -> std.bytes.Bytes fails { core.pdf.TextPro
         let last = file.objects[file.objects.len() - 1].number
         let start = file.text("q\n")
         let end = file.text(paint.view_of())
+        // The window of a comment goes with what it belonged to.
+        let others: Vec<core.pdf.Node> = []
+        for item in kept {
+            if file.is_name(file.get(file.resolve(item), "Subtype"), "Popup") && file.get(file.resolve(item), "Parent") is .Ref(parent) && gone.contains(parent) { continue }
+            others.push(item)
+        }
         file.objects.push(core.pdf.Object { number: last + 1, head: file.set(.None, "Length", .None), stream: .Some(start) })
         file.objects.push(core.pdf.Object { number: last + 2, head: file.set(.None, "Length", .None), stream: .Some(end) })
         streams.push(.Ref(last + 1))
@@ -84,8 +122,8 @@ fn burned(data: [u8], expected: u64) -> std.bytes.Bytes fails { core.pdf.TextPro
         let changed = file.set(page, "Resources", shared)
         let all = file.array(streams)
         changed = file.set(changed, "Contents", all)
-        let others: core.pdf.Node = if kept.len() > 0 { file.array(kept) } else { .None }
-        file.put(number, file.set(changed, "Annots", others))
+        let rest: core.pdf.Node = if others.len() > 0 { file.array(others) } else { .None }
+        file.put(number, file.set(changed, "Annots", rest))
     }
     if total != expected { fail problem }
     file.data()
@@ -110,6 +148,18 @@ test "a cross-mark becomes part of its page and other annotations stay" {
     assert text.contains("/XObject <</WeaverPalang1 8 0 R /WeaverPalang2 7 0 R>>") && text.contains("/Font <</F1 8 0 R>>")
     assert text.contains("\nQ\nq 2 0 0 2 30 60 cm /WeaverPalang2 Do Q\n")
     assert text.contains("6 0 obj\nnull\nendobj") && !text.contains("Stamp")
+}
+
+test "a picture under a cross-mark goes into the page before it" {
+    let stamp = "/Subtype/Stamp/AP<</N 6 0 R>>"
+    let page = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/Resources<<>>/Annots[4 0 R 5 0 R 7 0 R 8 0 R 9 0 R]>>", "<<$stamp/Rect[0 0 200 100]>>", "<<$stamp/WeaverPalang(PDRM)/Rect[50 50 150 100]>>",
+        "<</Subtype/Form/BBox[0 0 100 50]/Length 1>>\nstream\nn\nendstream", "<<$stamp/Rect[0 0 200 100]>>", "<</Subtype/Popup/Parent 4 0 R>>",
+        "<</Subtype/Widget/Rect[0 0 200 100]>>"], "<</Root 1 0 R>>")
+    let text = burned(page, 1)?.to_str()?
+    // The one after the mark lies over it, and fields have to keep working.
+    assert text.contains("/Annots [7 0 R 9 0 R]")
+    assert text.contains("q 2 0 0 2 0 0 cm /WeaverPalang1 Do Q\nq 1 0 0 1 50 50 cm /WeaverPalang2 Do Q\n")
 }
 
 test "a file that cannot take a cross-mark is refused" {

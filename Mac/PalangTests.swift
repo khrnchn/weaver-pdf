@@ -192,6 +192,20 @@ extension Reader {
         shows(twice.page(at: 2)!, cropped, "the first of two marks")
         shows(twice.page(at: 2)!, second, "the second of two marks")
 
+        // A photo of a card is an annotation too, and those cover the page. The mark has to stay on top of it.
+        let paint = CGContext(data: nil, width: 243, height: 153, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        paint.setFillColor(CGColor(red: 0.8, green: 0.9, blue: 1, alpha: 1))
+        paint.fill(CGRect(x: 0, y: 0, width: 243, height: 153))
+        var photo = cropped
+        photo.kind = .image
+        photo.picture = paint.makeImage()
+        var layered = Plan(count: 3)
+        layered.marks[2] = [photo, cropped]
+        let copied = layered.render(source!)!, layers = PDFDocument(data: copied.exportData()!)!.page(at: 2)!
+        check(layers.annotations.isEmpty, "the photo under a mark is still loose: \(layers.annotations.map(\.type))")
+        shows(layers, cropped, "a mark on a photo")
+        do { _ = try PDFOutput(copied, filter: filter) } catch { check(false, "a marked photo cannot be compressed: \(error)") }
+
         // A redaction on the same page turns the mark into part of the picture.
         var hidden = plan
         hidden.marks[2]!.append(newMark(.redact, rect: CGRect(x: 110, y: 460, width: 200, height: 20)))
