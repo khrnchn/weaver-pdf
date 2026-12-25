@@ -27,15 +27,18 @@ extension Reader {
         func finish(_ plan: Plan) -> (PDFDocument, Plan, String) {
             var result: (PDFDocument, Plan, String)?
             finished(plan) { result = ($0, $1, $2) }
-            let limit = Date().addingTimeInterval(60)
+            // The first time a new build reads text, macOS compiles its model, which can take over a minute on a busy Mac.
+            let limit = Date().addingTimeInterval(240)
             while result == nil, Date() < limit { settle(0.02) }
             guard let result else { check(false, "redacting did not finish"); fatalError() }
             return result
         }
 
-        for turn in [0, 90] {
+        // Page coordinates need not start at zero, and PDFKit moves them there when it saves a copied page.
+        for (turn, corner) in [(0, CGPoint.zero), (90, .zero), (0, CGPoint(x: -60, y: -80)), (90, CGPoint(x: 15, y: 5))] {
             let made = samplePDF(["Name \(secret) Aminah", "Next page"])
             let first = made.page(at: 0)!
+            first.setBounds(CGRect(x: corner.x, y: corner.y, width: 500 - corner.x, height: 680 - corner.y), for: .mediaBox)
             first.setBounds(CGRect(x: 20, y: 10, width: 460, height: 660), for: .cropBox)
             first.rotation = turn
             let field = PDFAnnotation(bounds: CGRect(x: 42, y: 400, width: 200, height: 24), forType: .widget, withProperties: nil)
@@ -79,7 +82,7 @@ extension Reader {
             func shade(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
                 shot.colorAt(x: Int((x - 20) * 2), y: 1320 - Int((y - 10) * 2))!.usingColorSpace(.sRGB)!.redComponent
             }
-            check(shade(140, 412) < 0.05 && shade(140, 440) > 0.95 && shade(300, 412) > 0.95, "the black box is in the wrong place")
+            check(shade(140, 412) < 0.05 && shade(140, 440) > 0.95 && shade(300, 412) > 0.95, "turned \(turn) with the corner at \(corner), the black box is in the wrong place")
 
             // Every other way out of Weaver.
             check(traces(printJob()!.pdfPrintOperationDocument).isEmpty, "a print holds the secret")

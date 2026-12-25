@@ -7,7 +7,8 @@ extension PDFDocument {
 }
 
 // Redraw a page from what can be seen, so nothing under a black box is left in the file: no text, form values, comments,
-// hidden layers or cut-off parts of pictures. `page` must have a document of its own.
+// hidden layers or cut-off parts of pictures. `page` must have a document of its own, and boxes are placed from the
+// corner of its crop.
 private func flattened(_ page: PDFPage, boxes: [CGRect], readable: Bool) throws -> Data {
     let turn = page.rotation
     page.rotation = 0
@@ -26,7 +27,7 @@ private func flattened(_ page: PDFPage, boxes: [CGRect], readable: Bool) throws 
     context.setShouldAntialias(false)
     for box in boxes {
         // Whole pixels only. A blended edge could still hint at what was there.
-        context.fill(CGRect(x: (box.minX - crop.minX) * scale, y: (box.minY - crop.minY) * scale, width: box.width * scale, height: box.height * scale).insetBy(dx: -1, dy: -1).integral)
+        context.fill(CGRect(x: box.minX * scale, y: box.minY * scale, width: box.width * scale, height: box.height * scale).insetBy(dx: -1, dy: -1).integral)
     }
     guard let image = context.makeImage() else { throw FileProblem.verification }
 
@@ -66,18 +67,30 @@ extension Plan {
     func redactionJob(_ source: PDFDocument) -> (data: Data, boxes: [[CGRect]])? {
         let rows = redactions
         guard var part = extracting(rows) else { return nil }
-        let boxes = part.pages.map { page in (part.marks[page / 4] ?? []).filter { $0.kind == .redact }.map(\.rect) }
+        // Saving a copied page moves its coordinates to start at zero, so measure from the corner of the crop.
+        let crops = part.originals(in: source).map { $0.bounds(for: .cropBox) }
+        guard crops.count == part.pages.count else { return nil }
+        let boxes = zip(part.pages, crops).map { page, crop in
+            (part.marks[page / 4] ?? []).filter { $0.kind == .redact }.map { $0.rect.offsetBy(dx: -crop.minX, dy: -crop.minY) }
+        }
         for page in part.pages {
             part.marks[page / 4]?.removeAll { $0.kind == .redact }
         }
-        return part.render(source)?.exportData(originals: part.originals(in: source)).map { ($0, boxes) }
+        guard let data = part.render(source)?.exportData(originals: part.originals(in: source)), let saved = PDFDocument(data: data) else { return nil }
+        for (i, crop) in crops.enumerated() {
+            guard let size = saved.page(at: i)?.bounds(for: .cropBox).size, abs(size.width - crop.width) < 0.5, abs(size.height - crop.height) < 0.5 else { return nil }
+        }
+        return (data, boxes)
     }
 
     static func redraw(_ job: (data: Data, boxes: [[CGRect]]), readable: Bool, step: (Int) -> Bool = { _ in true }) throws -> [Data] {
         guard let doc = PDFDocument(data: job.data), doc.pageCount == job.boxes.count else { throw FileProblem.verification }
-        return try job.boxes.indices.map { i in
-            guard step(i) else { throw CancellationError() }
-            return try autoreleasepool { try flattened(doc.page(at: i)!, boxes: job.boxes[i], readable: readable) }
+        // A page draws nothing once its document is gone.
+        return try withExtendedLifetime(doc) {
+            try job.boxes.indices.map { i in
+                guard step(i) else { throw CancellationError() }
+                return try autoreleasepool { try flattened(doc.page(at: i)!, boxes: job.boxes[i], readable: readable) }
+            }
         }
     }
 
