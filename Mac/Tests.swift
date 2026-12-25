@@ -783,6 +783,32 @@ func utilityTests() throws {
         return "\(box["AS"]?.name ?? "none") \(box["V"]?.name ?? "none") \(looks.keys.sorted())"
     }
     precondition(states == ["Off Off [\"Off\", \"Yes\"]", "Yes Yes [\"Off\", \"Yes\"]", "Off Off [\"Off\", \"Yes\"]"], "boxes on a moved page became \(states)")
+    // PDFKit's own copies lose this gradient's place, show the menu's code and uncheck the group.
+    let look = "<</Type/XObject/Subtype/Form/BBox[0 0 18 18]/Length 0>>\nstream\n\nendstream"
+    let list = ["<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[8 0 R 9 0 R]>>>>", "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 300 300]/Resources 5 0 R>>",
+        "<</Type/Page/Parent 2 0 R/Contents 6 0 R/Annots[8 0 R 10 0 R 11 0 R]>>", "<</Type/Page/Parent 2 0 R/Contents 7 0 R>>",
+        "<</Shading<</S1 12 0 R>>/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Courier>>/F2<</Type/Font/Subtype/Type1/BaseFont/Times-Roman>>>>>>",
+        "<</Length 7>>\nstream\n/S1 sh \nendstream", "<</Length 35>>\nstream\nBT /F2 20 Tf 30 30 Td (Other) Tj ET\nendstream",
+        "<</Type/Annot/Subtype/Widget/FT/Ch/Ff 131072/T(menu)/F 4/Rect[20 20 120 40]/DA(/Helv 10 Tf 0 g)/V(200)/Opt[[(100)(One)][(200)(Two)]]>>",
+        "<</FT/Btn/Ff 49152/T(group)/V/B/Kids[10 0 R 11 0 R]>>"]
+        + ["A", "B"].enumerated().map { "<</Type/Annot/Subtype/Widget/Parent 9 0 R/F 4/Rect[\(20 + $0 * 40) 60 \(38 + $0 * 40) 78]/AS/\($0 == 1 ? "B" : "Off")/AP<</N<</\($1) 13 0 R/Off 13 0 R>>>>>>" }
+        + ["<</ShadingType 1/ColorSpace/DeviceGray/Matrix[100 0 0 100 150 150]/Function 14 0 R>>", look,
+           "<</FunctionType 4/Domain[0 1 0 1]/Range[0 1]/Length 14>>\nstream\n{pop pop 0.25 }\nendstream"]
+    var text = "%PDF-1.4\n", table = "xref\n0 \(list.count + 1)\n0000000000 65535 f \n"
+    for (i, object) in list.enumerated() {
+        table += String(format: "%010d 00000 n \n", text.utf8.count)
+        text += "\(i + 1) 0 obj\n\(object)\nendobj\n"
+    }
+    text += "\(table)trailer\n<</Root 1 0 R/Size \(list.count + 1)>>\nstartxref\n\(text.utf8.count)\n%%EOF\n"
+    let drawn = PDFDocument(data: Data(text.utf8))!, alone = Plan(count: 2).extracting([0])!.render(drawn)!
+    let bytes = try PDFOutput(alone).data, reopened = PDFDocument(data: bytes)!, first = reopened.page(at: 0)!, file = try PageFile(bytes)
+    precondition(first.formValues == drawn.page(at: 0)!.formValues && first.formValues.map(\.text) == ["Two", "", ""] && first.formValues[2].checked == true, "fields of \(reopened) became \(first.formValues)")
+    precondition(alone.page(at: 0)!.formValues[2].checked == true, "exporting unchecked a button on screen")
+    let heads = file.objects.values.compactMap(\.head.dict)
+    precondition(heads.contains { $0["ShadingType"] != nil && $0["Matrix"]?.array?.count == 6 }, "the gradient moved")
+    precondition(heads.contains { $0["FT"]?.name == "Ch" && $0["V"]?.string == Array("200".utf8) }, "the menu lost its code")
+    precondition(!heads.contains { $0["BaseFont"]?.name == "Times-Roman" }, "a page brought along what another one shows")
+    print("PASS: copied pages keep their own drawing and field values")
     print("PASS: image import and overwrite guard")
     let target = directory.appendingPathComponent("extracted.pdf")
     let args = ["extract", "--output", target.path, "--pages", "1", output.path]

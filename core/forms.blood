@@ -5,6 +5,10 @@ namespace core
 @repr(C) @derive(Copy)
 pub struct Field { page: u64, x: f64, y: f64, name: i64, state: u64, filled: bool, required: bool }
 
+// A list or menu, and which of its options is chosen.
+@repr(C) @derive(Copy)
+pub struct Choice { page: u64, x: f64, y: f64, option: u64 }
+
 // Where an entry of a page's annotation list is. `number` is its object.
 @derive(Copy)
 struct Button { x: f64, y: f64, number: u64 }
@@ -54,12 +58,15 @@ pub fn missing(fields: [Field], text: [u8], mut rows: [u64]) -> u64 {
 // After 1, call again with `gathered` set, those pages one after another in `singles`, and their lengths in `sizes`,
 // with 0 for a page that is not available. An export may not return a null pointer, so that is an `Option`.
 @export("weaver_fill")
-pub fn fill(data: [u8], fields: [Field], text: [u8], singles: [u8], mut sizes: [u64], gathered: bool, mut state: u32, mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
+pub fn fill(data: [u8], fields: [Field], text: [u8], choices: [Choice], singles: [u8], mut sizes: [u64], gathered: bool, mut state: u32, mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
     count = 0
     state = 0
     try {
         let file = core.pdf.parse(data)?
-        if rewrite(mut file, fields, text, singles, mut sizes, gathered)? { return .Some(core.pdf.give(file.data(), mut count)) }
+        if rewrite(mut file, fields, text, singles, mut sizes, gathered)? {
+            choose(mut file, choices)?
+            return .Some(core.pdf.give(file.data(), mut count))
+        }
         state = 1
     } catch { core.pdf.TextProblem { .. } => state = 2 }
     .None
@@ -83,7 +90,7 @@ fn rewrite(mut file: core.pdf.File, fields: [Field], text: [u8], singles: [u8], 
         if i == 0 || field.page != fields[i - 1].page {
             buttons = if field.page < pages.len() { buttons_on(file, pages[field.page]) } else { [] }
         }
-        let entry = take_button(mut buttons, field)
+        let entry = take_button(mut buttons, field.x, field.y)
         entries.push(entry)
         let parent = Option<u64>.None
         if entry is .Some(number) {
@@ -136,7 +143,7 @@ fn rewrite(mut file: core.pdf.File, fields: [Field], text: [u8], singles: [u8], 
                 if untouched is .Some(single) { twins = buttons_on(single, single.page) }
             }
         }
-        let twin = take_button(mut twins, field)
+        let twin = take_button(mut twins, field.x, field.y)
         let .Some(number) = entries[i] else { continue }
         let node = file.head(number)
         let own = on_state(file, node)
@@ -182,6 +189,37 @@ fn rewrite(mut file: core.pdf.File, fields: [Field], text: [u8], singles: [u8], 
     true
 }
 
+// Give every list and menu the code of its option as its value.
+fn choose(mut file: core.pdf.File, choices: [Choice]) fails { core.pdf.TextProblem } {
+    let pages = file.pages()?
+    let lists: Vec<Button> = []
+    for i in 0..choices.len() {
+        let choice = choices[i]
+        if i == 0 || choice.page != choices[i - 1].page {
+            lists = if choice.page < pages.len() { widgets_on(file, pages[choice.page], "Ch") } else { [] }
+        }
+        let .Some(number) = take_button(mut lists, choice.x, choice.y) else { continue }
+        let node = file.head(number)
+        let parent = file.get(node, "Parent")
+        let options = file.get(node, "Opt")
+        if options is .None { options = file.get(file.resolve(parent), "Opt") }
+        let list = file.list(file.resolve(options))
+        if choice.option >= list.len() { continue }
+        let pair = file.list(file.resolve(list[choice.option]))
+        if pair.len() != 2 { continue }
+        let code = file.resolve(pair[0])
+        if !(code is .String(_)) { continue }
+        for holder in [core.pdf.Node.Ref(number), parent] {
+            let .Ref(place) = holder else { continue }
+            let head = file.head(place)
+            if file.get(head, "V") is .None { continue }
+            head = file.set(head, "V", code)
+            if !(file.get(head, "I") is .None) { head = file.set(head, "I", file.array([.Number(choice.option.to_f64())])) }
+            file.put(place, head)
+        }
+    }
+}
+
 // The name of a button's checked state, as the file spells it. PDFKit gives it as text, and a name can hold bytes
 // that are not text. Pressed drawings use the same names, and PDFKit leaves those alone.
 fn on_state(file: core.pdf.File, node: core.pdf.Node) -> Option<Vec<u8>> {
@@ -218,7 +256,9 @@ fn lone_drawing(file: core.pdf.File, node: core.pdf.Node) -> Option<u64> {
 }
 
 // Buttons with their places measured from the corner of the page, which need not be at zero.
-fn buttons_on(file: core.pdf.File, page: u64) -> Vec<Button> {
+fn buttons_on(file: core.pdf.File, page: u64) -> Vec<Button> { widgets_on(file, page, "Btn") }
+
+fn widgets_on(file: core.pdf.File, page: u64, wanted: [u8]) -> Vec<Button> {
     let result: Vec<Button> = []
     let corner: Vec<f64> = []
     let owner = file.head(page)
@@ -234,7 +274,7 @@ fn buttons_on(file: core.pdf.File, page: u64) -> Vec<Button> {
         let node = file.head(number)
         let kind = file.get(node, "FT")
         if kind is .None { kind = file.get(file.resolve(file.get(node, "Parent")), "FT") }
-        if !file.is_name(kind, "Btn") { continue }
+        if !file.is_name(kind, wanted) { continue }
         let rect: Vec<f64> = []
         for side in file.list(file.resolve(file.get(node, "Rect"))) { if side is .Number(value) { rect.push(value) } }
         if rect.len() == 4 { result.push(Button { x: std.num.min(rect[0], rect[2]) - left, y: std.num.min(rect[1], rect[3]) - bottom, number }) }
@@ -264,11 +304,11 @@ test "only a button under another is covered" {
 }
 
 // The object of the button closest to a field, which is then used up. Some forms put two buttons in one place.
-fn take_button(mut buttons: Vec<Button>, field: Field) -> Option<u64> {
+fn take_button(mut buttons: Vec<Button>, x: f64, y: f64) -> Option<u64> {
     let best = buttons.len()
     let least = 0.5
     for i in 0..buttons.len() {
-        let off = std.num.max((buttons[i].x - field.x).abs(), (buttons[i].y - field.y).abs())
+        let off = std.num.max((buttons[i].x - x).abs(), (buttons[i].y - y).abs())
         if off < least {
             best = i
             least = off
@@ -526,10 +566,10 @@ test "export reports finished, waiting and unreadable files" {
         let count: u64 = 9
         let sizes: Vec<u64> = [0]
         let text = "AgreeYesSizeSmallSizeLarge"
-        assert fill("%PDF", WIDGETS, text, "", mut sizes, false, mut state, mut count) is .None && state == 2
-        assert fill(copied_form(), WIDGETS, text, "", mut sizes, false, mut state, mut count) is .None && state == 1 && count == 0
+        assert fill("%PDF", WIDGETS, text, [], "", mut sizes, false, mut state, mut count) is .None && state == 2
+        assert fill(copied_form(), WIDGETS, text, [], "", mut sizes, false, mut state, mut count) is .None && state == 1 && count == 0
         sizes[0] = 0
-        assert fill(copied_form(), WIDGETS, text, "", mut sizes, true, mut state, mut count) is .Some(_) && state == 0 && count > 100
+        assert fill(copied_form(), WIDGETS, text, [], "", mut sizes, true, mut state, mut count) is .Some(_) && state == 0 && count > 100
     }
 }
 
@@ -561,4 +601,16 @@ test "required names count once and any filled one is enough" {
     assert missing(fields, "ZBAABxx", mut rows) == 3
     assert rows[0] == 0 && rows[1] == 4 && rows[2] == 6
     assert missing(fields[..0], "", mut rows) == 0
+}
+
+test "a chosen option is saved by its code" {
+    let page = core.pdf.sample(["<</Pages 2 0 R>>", "<</Kids[3 0 R]>>", "<</Type/Page/MediaBox[5 5 99 99]/Annots[4 0 R 5 0 R 7 0 R]>>",
+        "<</FT/Ch/Rect[15 15 40 30]/V(Two)/I[0]/Opt[[(1)(One)][(2)(Two)]]>>",
+        "<</Parent 6 0 R/Rect[15 45 40 60]>>", "<</FT/Ch/V(1)/Kids[5 0 R]/Opt[[(0)(1)][(1)(2)]]>>",
+        "<</FT/Ch/Rect[15 75 40 90]/V(Same)/Opt[(Other)(Same)]>>"], "<</Root 1 0 R>>")
+    let file = core.pdf.parse(page)?
+    choose(mut file, [Choice { page: 0, x: 10.0, y: 10.0, option: 1 }, Choice { page: 0, x: 10.0, y: 40.0, option: 0 }, Choice { page: 0, x: 10.0, y: 70.0, option: 1 }])?
+    let text = file.data().to_str()?
+    // The second one's label is another option's code.
+    assert text.contains("/I [1]") && text.contains("/V <32>") && text.contains("/V <30>") && text.contains("/V <53616D65>")
 }

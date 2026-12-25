@@ -89,7 +89,10 @@ extension PDFDocument {
             let room = shared.map { ($0, $0.widgetStringValue, $0.maximumLength > 0 ? $0.maximumLength : Int.max) }.sorted { $0.2 < $1.2 }
             for (widget, value, _) in room where value != nil { widget.widgetStringValue = value }
         }
+        // Saving unchecks the chosen button of some groups, unless it was set by hand.
+        for (_, widget) in widgets where widget.widgetControlType == .radioButtonControl && widget.buttonWidgetState == .onState { widget.buttonWidgetState = .onState }
         guard var data = dataRepresentation() else { return nil }
+        if let made = self as? CopiedDocument { data = made.carried(data) }
         let crossed = pages.map { $0.annotations.filter(\.isPalang).count }.reduce(0, +)
         if crossed > 0, !editable {
             if isEncrypted {
@@ -111,11 +114,19 @@ extension PDFDocument {
         // Drawn text needs a rewrite too: PDFKit leaves out the length of the fonts it embeds.
         guard !widgets.isEmpty || crossed > 0 || pages.contains(where: { $0.annotations.contains { $0.type == "FreeText" } }) else { return data }
         let (fields, text) = described(widgets.filter { $0.1.widgetFieldType == .button })
+        // PDFKit saves the label of a choice where the format wants its code.
+        var choices = [core_Choice]()
+        for (row, widget) in widgets where widget.widgetFieldType == .choice {
+            guard let labels = widget.choices, let codes = widget.values, labels.count == codes.count, let value = widget.widgetStringValue,
+                  let option = labels.firstIndex(of: value) else { continue }
+            let corner = widget.page?.bounds(for: .mediaBox).origin ?? .zero
+            choices.append(core_Choice(page: UInt64(row), x: widget.bounds.minX - corner.x, y: widget.bounds.minY - corner.y, option: UInt64(option)))
+        }
         var singles = [UInt8](), sizes = [UInt64](repeating: 0, count: pageCount)
         for gathered in [false, true] {
             var state: UInt32 = 0, count: UInt64 = 0
             let result = data.withUnsafeBytes {
-                weaver_fill($0.bindMemory(to: UInt8.self).baseAddress, $0.count, fields, fields.count, text, text.count,
+                weaver_fill($0.bindMemory(to: UInt8.self).baseAddress, $0.count, fields, fields.count, text, text.count, choices, choices.count,
                             singles, singles.count, &sizes, sizes.count, gathered, &state, &count)
             }
             guard blood_last_trap_code() == 0 else { return nil }

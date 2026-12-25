@@ -2,6 +2,42 @@ import PDFKit
 
 enum Edit: Int32 { case earlier = -1, rotate, later, remove }
 
+// A document made of copied pages, which remembers the page each one was copied from.
+final class CopiedDocument: PDFDocument {
+    // The file is kept because a page is of no use without it.
+    var copies = [(copy: PDFPage, original: PDFPage, file: PDFDocument)]()
+
+    // What the pages draw, taken from their own files instead of from PDFKit's redrawn copies.
+    func carried(_ data: Data) -> Data {
+        var files = [PDFDocument](), places = [UInt64]()
+        for row in 0..<pageCount {
+            guard copies.indices.contains(row), copies[row].copy === page(at: row), copies[row].original.document === copies[row].file else {
+                places += [.max, 0]
+                continue
+            }
+            let file = copies[row].file
+            let k = files.firstIndex { $0 === file } ?? files.count
+            if k == files.count { files.append(file) }
+            places += [UInt64(k), UInt64(file.index(for: copies[row].original))]
+        }
+        var bytes = Data(), sizes = [UInt64]()
+        for file in files {
+            let whole = file.isEncrypted ? Data() : file.dataRepresentation() ?? Data()
+            sizes.append(UInt64(whole.count))
+            bytes += whole
+        }
+        var count: UInt64 = 0
+        let result = data.withUnsafeBytes { data in
+            bytes.withUnsafeBytes { bytes in
+                weaver_carry(data.bindMemory(to: UInt8.self).baseAddress, data.count, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
+                             sizes, sizes.count, files.map { UInt64($0.pageCount) }, files.count, places, places.count, &count)
+            }
+        }
+        guard blood_last_trap_code() == 0, let result else { return data }
+        return Data(bytesNoCopy: result, count: Int(count), deallocator: .free)
+    }
+}
+
 struct Plan {
     var pages: [UInt64]
     var selection = 0
@@ -95,7 +131,7 @@ struct Plan {
     func originals(in source: PDFDocument) -> [PDFPage] { pages.indices.compactMap { sourcePage($0, in: source) } }
 
     func render(_ source: PDFDocument) -> PDFDocument? {
-        let output = PDFDocument()
+        let output = CopiedDocument()
         var links = [(copy: PDFAnnotation, target: PDFDestination)]()
         for (row, entry) in pages.enumerated() {
             // Load the original's annotations before copying. Until then a copy shares their storage,
@@ -109,6 +145,8 @@ struct Plan {
             let targets = untouched.sourcePage(row, in: source)?.annotations.filter { $0.type == "Link" }.map(\.destination) ?? []
             guard let page = original.copy() as? PDFPage else { return nil }
             output.insert(page, at: output.pageCount)
+            guard let file = original.document else { return nil }
+            output.copies.append((page, original, file))
             for (copy, target) in zip(page.annotations.filter { $0.type == "Link" }, targets) {
                 if let target { links.append((copy, target)) }
             }
@@ -121,7 +159,8 @@ struct Plan {
                 if let popup = originals[i].popup { page.removeAnnotation(popup) }
                 page.removeAnnotation(originals[i])
             }
-            if let fields = forms[entry / 4], !page.restoreFields(fields) { return nil }
+            // A copy can show a choice's code instead of its label, or check the wrong button.
+            if let fields = forms[entry / 4] { guard page.restoreFields(fields) else { return nil } } else { _ = page.restoreFields(original.formValues) }
             for mark in marks[entry / 4] ?? [] { page.addAnnotation(mark.annotation()) }
         }
         output.documentAttributes = source.documentAttributes

@@ -46,6 +46,10 @@ extension PDFPage {
         guard let normal = single.dataRepresentation(), let before = PDFDocument(data: normal)?.page(at: 0)?.string else {
             throw TextProblem("This page cannot be read.")
         }
+        // The edited page is built from PDFKit's copy, which can lose what the letters of a font mean.
+        guard before.visibleScalars.count * 10 >= (string ?? "").visibleScalars.count * 9 else {
+            throw TextProblem("Editing would make other text on this page impossible to search or copy.")
+        }
         let was = Array(old.utf8), now = Array(new.replacingOccurrences(of: "\n", with: " ").utf8)
         let crop = self.bounds(for: .cropBox), paint = style?.color?.usingColorSpace(.sRGB)
         let looks = core_text_Style(scale: Double(style?.scale ?? 0), font: style?.font != nil, paint: paint != nil,

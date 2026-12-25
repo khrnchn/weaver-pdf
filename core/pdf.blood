@@ -264,6 +264,8 @@ pub fn parse(data: [u8]) -> File fails { TextProblem } {
         if !file.is_word(file.next(mut lexer)?, "obj") { fail problem }
         let head = file.next(mut lexer)?
         if head is .None { fail problem }
+        // Quartz writes nothing at all for some empty objects.
+        if file.is_word(head, "endobj") { head = .Word(file.text("null")) }
         let stream = Option<Span>.None
         if file.is_word(file.next(mut lexer)?, "stream") {
             let start = lexer.at
@@ -422,6 +424,13 @@ pub fn File.pages(file: File) -> Vec<u64> fails { TextProblem } {
 
 // The unpacked data of the stream a reference points to.
 pub fn File.decoded(mut file: File, node: Node) -> Span fails { TextProblem } {
+    if node is .Ref(number) && file.index(number) is .Some(i) && file.objects[i].stream is .Some(stream)
+        && file.resolve(file.get(file.objects[i].head, "Filter")) is .None { return stream }
+    let data = file.unpacked(node)?
+    file.text(data)
+}
+
+pub fn File.unpacked(file: File, node: Node) -> Vec<u8> fails { TextProblem } {
     let missing = TextProblem { reason: "This page has no single content stream." }
     let packed = TextProblem { reason: "This page uses compression Weaver cannot edit." }
     let .Ref(number) = node else { fail missing }
@@ -429,7 +438,7 @@ pub fn File.decoded(mut file: File, node: Node) -> Span fails { TextProblem } {
     let .Some(stream) = file.objects[i].stream else { fail missing }
     let head = file.objects[i].head
     let filter = file.resolve(file.get(head, "Filter"))
-    if filter is .None { return stream }
+    if filter is .None { return file.view(stream).to_vec() }
     let list = file.list(filter)
     let name = if list.len() == 1 { list[0] } else { filter }
     if !file.is_name(name, "FlateDecode") || !(file.get(head, "DecodeParms") is .None) || stream.len < 3 { fail packed }
@@ -437,29 +446,45 @@ pub fn File.decoded(mut file: File, node: Node) -> Span fails { TextProblem } {
     let options = std.compress.deflate.Options { max_out: MAX_SPARE, size_hint: stream.len * 4 }
     // Skip the zlib header, and ignore the checksum behind the data.
     let _ = std.compress.deflate.inflate_consumed_into(file.view(stream)[2..], options, 32768, mut data) catch { _ => fail packed }
-    file.text(data)
+    data
+}
+
+// What has been copied from one file into another, so that things shared by several copies stay shared.
+pub struct Copied {
+    first: u64 = 0
+    pub numbers: Vec<u64> = []      // New numbers by index into the other file's objects, or 0.
+    waiting: Vec<u64> = []          // Indexes in the order they are numbered, from `first` on.
+    done: u64 = 0
 }
 
 // Copy an object and everything it points to from another file. Returns its new number.
 pub fn File.add(mut file: File, number: u64, other: File) -> u64 {
-    let first = if file.objects.len() == 0 { 1 } else { file.objects[file.objects.len() - 1].number + 1 }
-    let numbers = Vec.filled(other.objects.len(), 0u64)
-    // Indexes into `other.objects`. The object at place k gets the number first + k.
-    let waiting: Vec<u64> = []
-    if other.index(number) is .Some(i) {
-        numbers[i] = first
-        waiting.push(i)
-    } else { file.objects.push(Object { number: first, head: .Word(file.text("null")), stream: .None }) }
-    let k: u64 = 0
-    while k < waiting.len() {
-        let object = other.objects[waiting[k]]
-        let head = copy_node(mut file, other, object.head, first, mut numbers, mut waiting)
+    let copied = Copied {}
+    file.add_shared(number, other, mut copied)
+}
+
+// The same, reusing what `copied` lists. Until the last such call, add no objects to `file` any other way.
+pub fn File.add_shared(mut file: File, number: u64, other: File, mut copied: Copied) -> u64 {
+    if copied.first == 0 { copied.first = if file.objects.len() == 0 { 1 } else { file.objects[file.objects.len() - 1].number + 1 } }
+    while copied.numbers.len() < other.objects.len() { copied.numbers.push(0) }
+    let .Some(i) = other.index(number) else {
+        let next = copied.first + copied.waiting.len()
+        file.objects.push(Object { number: next, head: .Word(file.text("null")), stream: .None })
+        return next
+    }
+    if copied.numbers[i] == 0 {
+        copied.numbers[i] = copied.first + copied.waiting.len()
+        copied.waiting.push(i)
+    }
+    while copied.done < copied.waiting.len() {
+        let object = other.objects[copied.waiting[copied.done]]
+        let head = copy_node(mut file, other, object.head, copied.first, mut copied.numbers, mut copied.waiting)
         let stream = Option<Span>.None
         if object.stream is .Some(span) { stream = .Some(file.text(other.view(span))) }
-        file.objects.push(Object { number: first + k, head, stream })
-        k += 1
+        file.objects.push(Object { number: copied.first + copied.done, head, stream })
+        copied.done += 1
     }
-    first
+    copied.numbers[i]
 }
 
 fn copy_node(mut file: File, other: File, node: Node, first: u64, mut numbers: Vec<u64>, mut waiting: Vec<u64>) -> Node {
@@ -547,6 +572,32 @@ pub fn File.push_node(file: File, mut out: std.bytes.Bytes, node: Node) {
             out.push_str(" 0 R")
         },
     }
+}
+
+// Add the number of every object a value points to.
+pub fn File.references(file: File, node: Node, mut out: Vec<u64>) {
+    match node {
+        .Ref(number) => out.push(number),
+        .Array(_) => { for item in file.list(node) { file.references(item, mut out) } },
+        .Dict(_) => { for pair in file.pairs(node) { file.references(pair.value, mut out) } },
+        _ => {},
+    }
+}
+
+// Drop every object the trailer does not lead to.
+pub fn File.sweep(mut file: File) {
+    let used = Vec.filled(file.objects.len(), false)
+    let waiting: Vec<u64> = []
+    file.references(file.trailer, mut waiting)
+    while waiting.try_pop() is .Some(number) {
+        let .Some(i) = file.index(number) else { continue }
+        if used[i] { continue }
+        used[i] = true
+        file.references(file.objects[i].head, mut waiting)
+    }
+    let kept: Vec<Object> = []
+    for i in 0..used.len() { if used[i] { kept.push(file.objects[i]) } }
+    file.objects = kept
 }
 
 // The whole file as bytes. This sets every stream's Length and the trailer's Size.
