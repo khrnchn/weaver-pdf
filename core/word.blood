@@ -1,0 +1,1905 @@
+namespace core.word
+
+// Turns pages into a Word document: finds the lines, paragraphs, columns, tables and pictures a page shows, then
+// writes them as text that can be edited.
+//
+// Distances are in points from the top left corner of the page as it is seen.
+
+const NO_INK: u32 = 0xFFFFFFFF
+const EMPTY: core.pdf.Span = core.pdf.Span { start: 0, len: 0 }
+
+// A letter without text of its own in the file, drawn as a shape.
+@derive(Copy, Eq)
+enum Sign { None, Box, Ticked, Dot }
+
+@derive(Copy)
+struct Letter {
+    text: core.pdf.Span, sign: Sign = .None
+    x: f64, right: f64, y: f64, size: f64           // `y` is the line the letter stands on.
+    font: u64, ink: u32, shade: u32 = 0xFFFFFFFF, bold: bool = false
+    spaced: bool = false                            // A blank comes before it.
+    lift: i32 = 0                                   // 1 when raised, -1 when lowered.
+    under: bool = false, struck: bool = false
+    show: u64 = 0
+}
+
+// Letters that read as one stretch of a line.
+struct Piece {
+    letters: Vec<Letter>, label: Vec<Letter> = []   // The label is a list's bullet or number.
+    x: f64, right: f64, y: f64, size: f64
+}
+
+@derive(Copy, Eq)
+enum Kind { Text, Rule, Dots, Table, Picture }
+
+@derive(Copy)
+struct Item { kind: Kind, index: u64, x: f64, right: f64, top: f64, bottom: f64 }
+
+// Part of a grid, by the lines it lies between. Sides are top, left, bottom and right.
+@derive(Copy)
+struct Block { left: u64, top: u64, right: u64, bottom: u64, sides: [u32; 4], shade: u32 = 0xFFFFFFFF }
+
+struct Grid { x: Vec<f64>, y: Vec<f64>, blocks: Vec<Block> }
+
+struct Page {
+    file: core.pdf.File
+    fonts: Vec<core.text.Font>
+    width: f64, height: f64
+    pieces: Vec<Piece> = []
+    rules: Vec<core.Edge> = [], rule_ink: Vec<u32> = []
+    grids: Vec<Grid> = []
+    pictures: Vec<core.Cell> = []
+    kept: Vec<bool> = []                // By operator, whether its text is left to a picture.
+    shows: Vec<(u64, u64)> = []         // Where operators of the page's own content are.
+    content: core.pdf.Span = core.pdf.Span { start: 0, len: 0 }
+    lines: Vec<core.text.Line> = []
+    whole: bool = false                 // Kept as one picture, because its text cannot be read.
+}
+
+fn middle(item: Item) -> core.text.Point { core.text.Point { x: (item.x + item.right) / 2.0, y: (item.top + item.bottom) / 2.0 } }
+
+fn holds(area: core.Cell, x: f64, y: f64) -> bool {
+    x >= area.x && x <= area.x + area.width && y >= area.y && y <= area.y + area.height
+}
+
+fn overlap(a: f64, b: f64, c: f64, d: f64) -> f64 { std.f64.min(b, d) - std.f64.max(a, c) }
+
+fn is_label(file: core.pdf.File, letters: [Letter]) -> bool {
+    if letters.len() == 0 || letters.len() > 5 { return false }
+    if letters.len() == 1 && bullet_of(file, letters[0]) > 0 { return true }
+    let digits: u64 = 0
+    let others: u64 = 0
+    let roman = true
+    let ends = false
+    for i in 0..letters.len() {
+        let text = file.view(letters[i].text)
+        if text.len() != 1 { return false }
+        let c = text[0]
+        ends = c == '.' || c == ')'
+        if !ends && c != '(' && !std.text.from_utf8_lossy("ivxlIVXL").contains(std.text.from_utf8_lossy(text)) { roman = false }
+        if c >= '0' && c <= '9' { digits += 1 } else if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' { others += 1 }
+        else if !ends && !(c == '(' && i == 0) { return false }
+        if ends && i + 1 < letters.len() && c == ')' { return false }
+    }
+    ends && digits + others > 0 && digits <= 3 && (others <= 1 || digits == 0 && roman)
+}
+
+// Which list style a bullet asks for, or 0 for any other letter.
+fn bullet_of(file: core.pdf.File, letter: Letter) -> u64 {
+    if letter.sign == .Dot { return 1 }
+    for c in std.text.from_utf8_lossy(file.view(letter.text)).chars() {
+        return match c {
+            0x2022 | 0x25CF | 0xF0B7 | 0x2219 | 0xB7 => 1,
+            0x25CB | 0x25E6 => 2,
+            0x25AA | 0x25A0 | 0xF0A7 | 0xF06E => 3,
+            0x27A2 | 0xF0D8 | 0x2023 => 4,
+            0x2013 | 0x2014 | 0x2D => 5,
+            _ => 0,
+        }
+    }
+    0
+}
+
+// The color drawn along a stretch, or none when part of it is open. Sides are often drawn in pieces.
+fn drawn(edges: [core.Edge], inks: [u32], at: f64, from: f64, to: f64) -> u32 {
+    let reach = from + 3.0
+    let ink = NO_INK
+    let growing = true
+    while growing && reach < to - 3.0 {
+        growing = false
+        for i in 0..edges.len() {
+            let e = edges[i]
+            if (e.at - at).abs() < 3.0 && e.from <= reach + 3.0 && e.to > reach {
+                reach = e.to
+                ink = inks[i]
+                growing = true
+            }
+        }
+    }
+    if reach >= to - 3.0 { ink } else { NO_INK }
+}
+
+// Join lines of one color that were drawn in pieces, end to end.
+fn join_lines(mut edges: Vec<core.Edge>, mut inks: Vec<u32>) {
+    let order = [i for i in 0..edges.len()]
+    order.sort_by { a, b => edges[a].at.cmp(edges[b].at) }
+    let result: Vec<core.Edge> = []
+    let result_ink: Vec<u32> = []
+    let start: u64 = 0
+    while start < order.len() {
+        let end = start + 1
+        while end < order.len() && edges[order[end]].at - edges[order[start]].at < 1.0 { end += 1 }
+        let line = order.slice(start, end)
+        line.sort_by { a, b => match inks[a].cmp(inks[b]) { .Equal => edges[a].from.cmp(edges[b].from), other => other } }
+        let first = result.len()
+        for i in line {
+            let e = edges[i]
+            let last = result.len()
+            if last > first && result_ink[last - 1] == inks[i] && e.from <= result[last - 1].to + 1.5 {
+                result[last - 1].to = std.f64.max(result[last - 1].to, e.to)
+            } else {
+                result.push(e)
+                result_ink.push(inks[i])
+            }
+        }
+        start = end
+    }
+    edges = result
+    inks = result_ink
+}
+
+fn insert_wall(mut walls: Vec<f64>, at: f64) {
+    for wall in walls { if (wall - at).abs() < 3.0 { return } }
+    walls.push(at)
+    walls.sort_by { a, b => a.cmp(b) }
+}
+
+// A grid without the lines that no block ends at.
+fn trimmed(grid: Grid) -> Grid {
+    let result = Grid { x: [], y: [], blocks: grid.blocks.clone() }
+    let across = Vec.filled(grid.x.len(), false)
+    let down = Vec.filled(grid.y.len(), false)
+    for block in grid.blocks {
+        across[block.left] = true
+        across[block.right] = true
+        down[block.top] = true
+        down[block.bottom] = true
+    }
+    let column = Vec.filled(grid.x.len(), 0u64)
+    let row = Vec.filled(grid.y.len(), 0u64)
+    for i in 0..grid.x.len() {
+        column[i] = result.x.len()
+        if across[i] { result.x.push(grid.x[i]) }
+    }
+    for i in 0..grid.y.len() {
+        row[i] = result.y.len()
+        if down[i] { result.y.push(grid.y[i]) }
+    }
+    for block in mut result.blocks {
+        block.left = column[block.left]
+        block.right = column[block.right]
+        block.top = row[block.top]
+        block.bottom = row[block.bottom]
+    }
+    result
+}
+
+const MAX_EDGES: u64 = 6000
+
+// Find tables among the lines, and take the lines they use out of `level` and `upright`.
+fn find_grids(mut level: Vec<core.Edge>, mut level_ink: Vec<u32>, mut upright: Vec<core.Edge>, mut upright_ink: Vec<u32>) -> Vec<Grid> {
+    let grids: Vec<Grid> = []
+    if level.len() + upright.len() > MAX_EDGES { return grids }
+    let group = Vec.filled(level.len(), 0u64)       // 0 until a line is reached from another.
+    let sides = Vec.filled(upright.len(), 0u64)
+    let count: u64 = 0
+    let used: Vec<bool> = [false]
+    for first in 0..upright.len() {
+        if sides[first] > 0 { continue }
+        count += 1
+        sides[first] = count
+        let waiting: Vec<u64> = [first]
+        let rows: Vec<core.Edge> = []
+        let row_ink: Vec<u32> = []
+        let columns: Vec<core.Edge> = []
+        let column_ink: Vec<u32> = []
+        while waiting.try_pop() is .Some(k) {
+            let side = upright[k]
+            columns.push(side)
+            column_ink.push(upright_ink[k])
+            for i in 0..level.len() {
+                let e = level[i]
+                if group[i] > 0 || e.from > side.at + 3.0 || e.to < side.at - 3.0 || e.at < side.from - 3.0 || e.at > side.to + 3.0 { continue }
+                group[i] = count
+                rows.push(e)
+                row_ink.push(level_ink[i])
+                for j in 0..upright.len() {
+                    let other = upright[j]
+                    if sides[j] > 0 || e.from > other.at + 3.0 || e.to < other.at - 3.0 || e.at < other.from - 3.0 || e.at > other.to + 3.0 { continue }
+                    sides[j] = count
+                    waiting.push(j)
+                }
+            }
+        }
+        let x: Vec<f64> = []
+        let y: Vec<f64> = []
+        for e in columns { insert_wall(mut x, e.at) }
+        for e in rows { insert_wall(mut y, e.at) }
+        let real = x.len() + y.len() >= 3 && x.len() > 0 && y.len() > 0
+        // Tables can leave their outer sides open.
+        for e in rows {
+            if x.len() == 0 || e.from < x[0] - 6.0 { insert_wall(mut x, e.from) }
+            if e.to > x[x.len() - 1] + 6.0 { insert_wall(mut x, e.to) }
+        }
+        for e in columns {
+            if y.len() == 0 || e.from < y[0] - 6.0 { insert_wall(mut y, e.from) }
+            if e.to > y[y.len() - 1] + 6.0 { insert_wall(mut y, e.to) }
+        }
+        // Word allows 63 columns.
+        real = real && x.len() >= 2 && y.len() >= 2 && x.len() <= 64 && x.len() * y.len() <= 6000
+        used.push(real)
+        if !real { continue }
+
+        let wide = x.len() - 1
+        let tall = y.len() - 1
+        let below = Vec.filled(wide * (tall + 1), NO_INK)       // The line at the top of each cell, and one more row.
+        let beside = Vec.filled((wide + 1) * tall, NO_INK)      // The line at the left of each cell, and one more column.
+        for j in 0..=tall { for i in 0..wide { below[j * wide + i] = drawn(rows, row_ink, y[j], x[i], x[i + 1]) } }
+        for j in 0..tall { for i in 0..=wide { beside[j * (wide + 1) + i] = drawn(columns, column_ink, x[i], y[j], y[j + 1]) } }
+        let taken = Vec.filled(wide * tall, false)
+        let blocks: Vec<Block> = []
+        for j in 0..tall {
+            for i in 0..wide {
+                if taken[j * wide + i] { continue }
+                let right = i + 1
+                while right < wide && !taken[j * wide + right] && beside[j * (wide + 1) + right] == NO_INK { right += 1 }
+                let bottom = j + 1
+                let open = true
+                while open && bottom < tall {
+                    for k in i..right {
+                        if below[bottom * wide + k] != NO_INK || taken[bottom * wide + k] { open = false }
+                        if k > i && beside[bottom * (wide + 1) + k] != NO_INK { open = false }
+                    }
+                    if right < wide && beside[bottom * (wide + 1) + right] == NO_INK { open = false }
+                    if i > 0 && beside[bottom * (wide + 1) + i] == NO_INK { open = false }
+                    if open { bottom += 1 }
+                }
+                for b in j..bottom { for a in i..right { taken[b * wide + a] = true } }
+                blocks.push(Block { left: i, top: j, right, bottom, sides: [below[j * wide + i], beside[j * (wide + 1) + i],
+                    below[bottom * wide + i], beside[j * (wide + 1) + right]] })
+            }
+        }
+        grids.push(trimmed(Grid { x, y, blocks }))
+    }
+    let rest: Vec<core.Edge> = []
+    let rest_ink: Vec<u32> = []
+    for i in 0..level.len() {
+        if group[i] == 0 || !used[group[i]] {
+            rest.push(level[i])
+            rest_ink.push(level_ink[i])
+        }
+    }
+    level = rest
+    level_ink = rest_ink
+    let _ = std.mem.take(mut upright)
+    let _ = std.mem.take(mut upright_ink)
+    grids
+}
+
+fn joined(a: core.Cell, b: core.Cell) -> core.Cell {
+    let x = std.f64.min(a.x, b.x)
+    let y = std.f64.min(a.y, b.y)
+    core.Cell { x, y, width: std.f64.max(a.x + a.width, b.x + b.width) - x, height: std.f64.max(a.y + a.height, b.y + b.height) - y }
+}
+
+// Shapes and pictures that lie together, and how many shapes each is made of.
+fn clusters(cells: [core.Cell], shapes: [u64], width: f64, height: f64) -> (Vec<core.Cell>, Vec<u64>) {
+    let areas: Vec<core.Cell> = []
+    let counts: Vec<u64> = []
+    for n in 0..cells.len() {
+        let x = std.f64.max(cells[n].x, 0.0)
+        let y = std.f64.max(cells[n].y, 0.0)
+        let area = core.Cell { x, y, width: std.f64.min(cells[n].x + cells[n].width, width) - x, height: std.f64.min(cells[n].y + cells[n].height, height) - y }
+        if !(area.width >= 0.0 && area.height >= 0.0) || area.width + area.height < 2.0 { continue }
+        let count = shapes[n]
+        let i: u64 = 0
+        while i < areas.len() {
+            let other = areas[i]
+            if areas.len() > 400 || overlap(area.x, area.x + area.width, other.x, other.x + other.width) > -6.0
+                && overlap(area.y, area.y + area.height, other.y, other.y + other.height) > -6.0 {
+                area = joined(area, other)
+                count += counts[i]
+                let _ = try areas.swap_remove(i)
+                let _ = try counts.swap_remove(i)
+                i = 0
+            } else { i += 1 }
+        }
+        areas.push(area)
+        counts.push(count)
+    }
+    (areas, counts)
+}
+
+fn new_piece(move letters: Vec<Letter>) -> Piece {
+    let size = 0.0
+    for letter in letters { size = std.f64.max(size, letter.size) }
+    let x = letters[0].x
+    let right = letters[letters.len() - 1].right
+    let y = letters[0].y
+    Piece { letters, x, right, y, size }
+}
+
+fn read(move file: core.pdf.File) -> Page fails { core.pdf.TextProblem } {
+    let head = file.head(file.page)
+    let box: [f64; 4] = [0.0, 0.0, 612.0, 792.0]
+    for key in ["MediaBox", "CropBox"] {
+        let list = file.list(file.resolve(file.get(head, key)))
+        if list.len() != 4 { continue }
+        let sides: Vec<f64> = []
+        for node in list { sides.push(core.text.number(node, 0.0)) }
+        let next = [std.f64.min(sides[0], sides[2]), std.f64.min(sides[1], sides[3]), std.f64.max(sides[0], sides[2]), std.f64.max(sides[1], sides[3])]
+        if key == "CropBox" { next = [std.f64.max(box[0], next[0]), std.f64.max(box[1], next[1]), std.f64.min(box[2], next[2]), std.f64.min(box[3], next[3])] }
+        if next[2] - next[0] >= 1.0 && next[3] - next[1] >= 1.0 { box = next }
+    }
+    let width = box[2] - box[0]
+    let height = box[3] - box[1]
+    let turn = (std.f64.max(-3600.0, std.f64.min(3600.0, core.text.number(file.get(head, "Rotate"), 0.0))).to_i64() % 360 + 360) % 360
+    let base = match turn {
+        90 => core.text.Matrix { a: 0.0, b: 1.0, c: 1.0, d: 0.0, x: -box[1], y: -box[0] },
+        180 => core.text.Matrix { a: -1.0, b: 0.0, c: 0.0, d: 1.0, x: box[2], y: -box[1] },
+        270 => core.text.Matrix { a: 0.0, b: -1.0, c: -1.0, d: 0.0, x: box[3], y: box[2] },
+        _ => core.text.Matrix { a: 1.0, b: 0.0, c: 0.0, d: -1.0, x: -box[0], y: box[3] },
+    }
+    let page = Page { file, fonts: [], width: if turn % 180 == 0 { width } else { height }, height: if turn % 180 == 0 { height } else { width } }
+    let scan = core.text.Scan { content: EMPTY, resources: .None }
+    let good = try {
+        let content = page.file.decoded(page.file.get(head, "Contents"))?
+        let resources = page.file.resolve(page.file.get(head, "Resources"))
+        page.content = content
+        let state = core.text.State { matrix: base, font: 0, size: 0.0, spacing: 0.0, word_spacing: 0.0, stretch: 1.0, rise: 0.0, mode: 0.0,
+            colors: EMPTY, space: .None, fill: EMPTY }
+        let spent: u64 = 0
+        core.text.read_content(mut page.file, mut scan, content, resources, move state, true, 0, mut spent)?
+        true
+    } catch { core.pdf.TextProblem { .. } => false }
+    if good { good = arrange(mut page, mut scan) }
+    if !good {
+        page.whole = true
+        page.pieces.clear()
+        page.rules.clear()
+        page.grids.clear()
+        page.shows.clear()
+        page.pictures = [core.Cell { x: 0.0, y: 0.0, width: page.width, height: page.height }]
+    }
+    page.fonts = move scan.fonts
+    page
+}
+
+// Sort what a page draws into pieces of text, tables, rules and pictures. False when its text cannot be read.
+fn arrange(mut page: Page, mut scan: core.text.Scan) -> bool {
+    // A scan that was read has its words hidden behind the picture.
+    let hidden: u64 = 0
+    let visible: u64 = 0
+    let used = Vec.filled(scan.fonts.len(), 0u64)
+    let unread = Vec.filled(scan.fonts.len(), 0u64)
+    let blank_code = Vec.filled(scan.fonts.len(), 0u64)
+    let strange = Vec.filled(scan.fonts.len(), false)
+    for glyph in scan.glyphs {
+        if scan.shows[glyph.show].hidden { hidden += 1 } else { visible += 1 }
+        let font = scan.shows[glyph.show].font
+        used[font] += 1
+        if glyph.text.len > 0 || glyph.width <= 0.0 { continue }
+        // Fonts often leave the blank out of their list, so one unknown letter is no cause for alarm.
+        if unread[font] > 0 && glyph.code != blank_code[font] { strange[font] = true }
+        blank_code[font] = glyph.code
+        unread[font] += 1
+    }
+    // A font that does not say what its letters are is kept as it looks.
+    let unknown: u64 = 0
+    for i in 0..used.len() { if strange[i] && unread[i] * 40 > used[i] { unknown += used[i] } }
+    if unknown * 2 > scan.glyphs.len() { return false }
+    let read_scan = hidden > visible
+
+    // Work out what stays a picture.
+    let cells: Vec<core.Cell> = []
+    let shapes: Vec<u64> = []
+    let dots: Vec<core.Cell> = []
+    for cell in scan.pictures {
+        if read_scan && cell.width * cell.height > page.width * page.height * 0.5 { continue }
+        cells.push(cell)
+        shapes.push(0)
+    }
+    page.lines = std.mem.take(mut scan.lines)
+    // Words can be drawn as shapes. Such a page is kept as it looks.
+    let small: u64 = 0
+    for cell in scan.art { if cell.width < 12.0 && cell.height < 12.0 { small += 1 } }
+    if small > 400 && small * 4 > scan.glyphs.len() { return false }
+    for cell in scan.art {
+        if cell.width < 9.0 && cell.height < 9.0 && cell.width > 1.5 && (cell.width - cell.height).abs() < 1.0 { dots.push(cell) } else {
+            cells.push(cell)
+            shapes.push(1)
+        }
+    }
+    for i in 0..scan.shows.len() {
+        let show = scan.shows[i]
+        page.kept.push(false)
+        if !show.nested { page.shows.push((show.start, show.end)) } else { page.shows.push((0, 0)) }
+        if show.hidden && !read_scan { page.kept[i] = true }
+        let known = !strange[show.font] || unread[show.font] * 40 <= used[show.font]
+        if known && show.matrix.a > 0.0 && show.matrix.b.abs() < show.matrix.a * 0.02 || show.count == 0 { continue }
+        // Words set at an angle stay as they look.
+        page.kept[i] = true
+        if show.hidden { continue }
+        let tall = show.size * 0.8
+        cells.push(core.text.frame_of([show.matrix.apply(0.0, 0.0), show.matrix.apply(show.length, 0.0),
+            show.matrix.apply(show.length, tall), show.matrix.apply(0.0, tall)]))
+        shapes.push(1)
+    }
+
+    // Lines first, since they decide which areas are tables.
+    let level: Vec<core.Edge> = []
+    let level_ink: Vec<u32> = []
+    let upright: Vec<core.Edge> = []
+    let upright_ink: Vec<u32> = []
+    for i in 0..scan.level.len() {
+        let e = scan.level[i]
+        if scan.level_ink[i] == NO_INK || e.to - e.from < 2.0 || e.at < 0.0 || e.at > page.height { continue }
+        // The border of the page itself.
+        if e.to - e.from > page.width * 0.9 && (e.at < page.height * 0.08 || e.at > page.height * 0.92) { continue }
+        level.push(e)
+        level_ink.push(scan.level_ink[i])
+    }
+    for i in 0..scan.upright.len() {
+        let e = scan.upright[i]
+        if scan.upright_ink[i] == NO_INK || e.to - e.from < 2.0 || e.at < 0.0 || e.at > page.width || e.to - e.from > page.height * 0.9 { continue }
+        upright.push(e)
+        upright_ink.push(scan.upright_ink[i])
+    }
+    join_lines(mut level, mut level_ink)
+    join_lines(mut upright, mut upright_ink)
+    let walls = upright.clone()
+    let grids = find_grids(mut level, mut level_ink, mut upright, mut upright_ink)
+
+    let letters: Vec<Letter> = []
+    let boxes: Vec<core.Cell> = []
+    for grid in grids {
+        let wide = grid.x[grid.x.len() - 1] - grid.x[0]
+        let tall = grid.y[grid.y.len() - 1] - grid.y[0]
+        if grid.blocks.len() > 1 || wide > 16.0 || tall > 16.0 || wide / tall > 1.5 || tall / wide > 1.5 {
+            page.grids.push(grid.clone())
+            continue
+        }
+        // A small square is a checkbox. A tick is a letter or a shape inside it.
+        let area = core.Cell { x: grid.x[0] - 1.0, y: grid.y[0] - 1.0, width: wide + 2.0, height: tall + 2.0 }
+        let sign = Sign.Box
+        boxes.push(core.Cell { x: area.x - 2.0, y: area.y - 2.0, width: area.width + 4.0, height: area.height + 4.0 })
+        for glyph in scan.glyphs {
+            let show = scan.shows[glyph.show]
+            let half = show.matrix.a.abs() * glyph.width / 2.0
+            if glyph.text.len == 0 || !core.text.is_visible(page.file.view(glyph.text)) { continue }
+            if holds(area, glyph.at.x + half, glyph.at.y - show.size * show.scale * 0.3) {
+                sign = .Ticked
+                page.kept[glyph.show] = page.kept[glyph.show] || show.count == 1
+            }
+        }
+        for list in [cells.view_of(), dots.view_of()] {
+            for cell in list {
+                if cell.width < 25.0 && cell.height < 25.0 && holds(area, cell.x + cell.width / 2.0, cell.y + cell.height / 2.0) { sign = .Ticked }
+            }
+        }
+        let i: u64 = 0
+        while i < cells.len() {
+            if cells[i].width < 25.0 && cells[i].height < 25.0 && holds(area, cells[i].x + cells[i].width / 2.0, cells[i].y + cells[i].height / 2.0) {
+                let _ = try cells.swap_remove(i)
+                let _ = try shapes.swap_remove(i)
+            } else { i += 1 }
+        }
+        dots.retain { dot => !holds(area, dot.x + dot.width / 2.0, dot.y + dot.height / 2.0) }
+        let size = std.f64.max(tall / 0.75, 6.0)
+        letters.push(Letter { text: EMPTY, sign, x: grid.x[0], right: grid.x[1], y: grid.y[1] - 0.05 * size, size, font: scan.fonts.len(), ink: 0, spaced: true })
+    }
+    for dot in dots {
+        let size = std.f64.max(dot.height * 2.6, 6.0)
+        letters.push(Letter { text: EMPTY, sign: .Dot, x: dot.x, right: dot.x + dot.width, y: dot.y + dot.height / 2.0 + size * 0.33, size, font: scan.fonts.len(), ink: 0, spaced: true })
+    }
+
+    // A colored area is the background of the text or table cell on it. Any other is part of a drawing.
+    let filled = Vec.filled(scan.fills.len(), false)
+    for i in 0..scan.fills.len() {
+        let area = scan.fills[i].area
+        if area.width * area.height > page.width * page.height * 0.8 || scan.fills[i].ink == 0xFFFFFF { filled[i] = true }
+    }
+    for grid in mut page.grids {
+        for n in 0..grid.blocks.len() {
+            let block = grid.blocks[n]
+            let x = (grid.x[block.left] + grid.x[block.right]) / 2.0
+            let y = (grid.y[block.top] + grid.y[block.bottom]) / 2.0
+            for i in 0..scan.fills.len() {
+                if !holds(scan.fills[i].area, x, y) { continue }
+                let area = scan.fills[i].area
+                // Not a bar inside a wider cell.
+                if area.width * area.height < (grid.x[block.right] - grid.x[block.left]) * (grid.y[block.bottom] - grid.y[block.top]) * 0.6 { continue }
+                grid.blocks[n].shade = scan.fills[i].ink
+                filled[i] = true
+            }
+        }
+    }
+
+    let blank = false
+    let last: u64 = 0
+    for glyph in scan.glyphs {
+        // A blank can end one operator and belong to the next.
+        if glyph.show != last && glyph.show > 0 && last < scan.shows.len() && (scan.shows[last].matrix.y - scan.shows[glyph.show].matrix.y).abs() > 1.0 { blank = false }
+        last = glyph.show
+        let show = scan.shows[glyph.show]
+        if page.kept[glyph.show] || show.hidden != read_scan && show.hidden { continue }
+        let text = page.file.view(glyph.text)
+        if !core.text.is_visible(text) {
+            blank = true
+            continue
+        }
+        let size = show.size * show.scale
+        let right = glyph.at.x + (glyph.width - show.spacing * show.stretch) * show.scale
+        if !(size > 0.5 && size < 2000.0) || right < 0.0 || glyph.at.x > page.width || glyph.at.y < 0.0 || glyph.at.y - size > page.height { continue }
+        let shade = NO_INK
+        let covered = false
+        for i in 0..scan.fills.len() {
+            let fill = scan.fills[i]
+            if !holds(fill.area, (glyph.at.x + right) / 2.0, glyph.at.y - size * 0.3) { continue }
+            filled[i] = true
+            // Solid paint hides the words under it, and they must not come back.
+            if fill.before > glyph.show && !fill.clear { covered = true } else { shade = fill.ink }
+        }
+        if covered { continue }
+        letters.push(Letter { text: glyph.text, x: glyph.at.x, right: std.f64.max(right, glyph.at.x + 0.1), y: glyph.at.y, size, font: show.font,
+            ink: if show.ink == NO_INK { 0 } else { show.ink }, shade, bold: show.bold, spaced: blank, show: glyph.show })
+        blank = false
+    }
+    for i in 0..scan.fills.len() {
+        let area = scan.fills[i].area
+        if filled[i] { continue }
+        // A checkbox can have a shadow.
+        for box in boxes { if holds(box, area.x + area.width / 2.0, area.y + area.height / 2.0) { filled[i] = true } }
+        if filled[i] { continue }
+        cells.push(area)
+        shapes.push(1)
+    }
+
+    // A colored band around words becomes a table of one cell, which keeps its size.
+    for i in 0..scan.fills.len() {
+        let fill = scan.fills[i]
+        let area = fill.area
+        if fill.clear || fill.ink == 0xFFFFFF || area.height < 8.0 || area.width * area.height > page.width * page.height * 0.5 { continue }
+        let left = area.x + area.width
+        let right = area.x
+        let top = area.y + area.height
+        let size = 0.0
+        for letter in letters {
+            if letter.sign != .None || !holds(area, (letter.x + letter.right) / 2.0, letter.y - letter.size * 0.3) || page.kept[letter.show] { continue }
+            left = std.f64.min(left, letter.x)
+            right = std.f64.max(right, letter.right)
+            top = std.f64.min(top, letter.y - letter.size * 0.8)
+            size = std.f64.max(size, letter.size)
+        }
+        if right <= left || left - area.x + area.x + area.width - right < size && area.height < size * 1.6 { continue }
+        let known = false
+        for grid in page.grids {
+            for block in grid.blocks {
+                let cell = core.Cell { x: grid.x[block.left], y: grid.y[block.top], width: grid.x[block.right] - grid.x[block.left], height: grid.y[block.bottom] - grid.y[block.top] }
+                if block.shade == fill.ink && overlap(cell.x, cell.x + cell.width, area.x, area.x + area.width) > 3.0 && overlap(cell.y, cell.y + cell.height, area.y, area.y + area.height) > 3.0 { known = true }
+            }
+        }
+        // It may be drawn in layers, or cross the lines of a table.
+        for grid in page.grids {
+            let other = grid_area(grid)
+            let across = overlap(other.x, other.x + other.width, area.x, area.x + area.width)
+            let down = overlap(other.y, other.y + other.height, area.y, area.y + area.height)
+            if across > 1.0 && down > 1.0 && (across < std.f64.min(other.width, area.width) - 3.0 || down < std.f64.min(other.height, area.height) - 3.0) { known = true }
+            if (across - area.width).abs() < 3.0 && (down - area.height).abs() < 3.0 && (other.width - area.width).abs() < 3.0 && (other.height - area.height).abs() < 3.0 { known = true }
+        }
+        if known { continue }
+        let none = [NO_INK, NO_INK, NO_INK, NO_INK]
+        // Bands that touch share a table.
+        let shared = false
+        for grid in mut page.grids {
+            let last = grid.x.len() - 1
+            if shared || grid.y.len() != 2 || grid.blocks.len() != last || grid.blocks[0].sides[0] != NO_INK { continue }
+            if (grid.y[0] - area.y).abs() > 1.5 || (grid.y[1] - area.y - area.height).abs() > 1.5 || (grid.x[last] - area.x).abs() > 1.5 { continue }
+            grid.x.push(area.x + area.width)
+            grid.blocks.push(Block { left: last, top: 0, right: last + 1, bottom: 1, sides: none, shade: fill.ink })
+            shared = true
+        }
+        if shared { continue }
+        page.grids.push(Grid { x: [area.x, area.x + area.width], y: [area.y, area.y + area.height], blocks: [Block { left: 0, top: 0, right: 1, bottom: 1, sides: none, shade: fill.ink }] })
+    }
+
+    // A drawing with many shapes keeps its own labels. Elsewhere, text stays text.
+    let (areas, counts) = clusters(cells, shapes, page.width, page.height)
+    for i in 0..areas.len() {
+        let area = areas[i]
+        let inside: u64 = 0
+        for letter in letters { if holds(area, (letter.x + letter.right) / 2.0, letter.y - letter.size * 0.3) { inside += 1 } }
+        if counts[i] >= 6 && inside < 400 && area.width * area.height < page.width * page.height * 0.6 {
+            for letter in letters {
+                if letter.sign == .None && holds(area, (letter.x + letter.right) / 2.0, letter.y - letter.size * 0.3) { page.kept[letter.show] = true }
+            }
+            let k: u64 = 0
+            while k < level.len() {
+                if holds(area, (level[k].from + level[k].to) / 2.0, level[k].at) {
+                    let _ = try level.swap_remove(k)
+                    let _ = try level_ink.swap_remove(k)
+                } else { k += 1 }
+            }
+            page.grids.retain { grid => !holds(area, (grid.x[0] + grid.x[grid.x.len() - 1]) / 2.0, (grid.y[0] + grid.y[grid.y.len() - 1]) / 2.0) }
+        }
+        page.pictures.push(area)
+    }
+    letters.retain { letter => letter.sign != .None || !page.kept[letter.show] }
+    find_pieces(mut page, mut letters, walls)
+    find_rules(mut page, level, level_ink)
+    true
+}
+
+fn find_pieces(mut page: Page, mut letters: Vec<Letter>, walls: [core.Edge]) {
+    letters.sort_by { a, b => a.y.cmp(b.y) }
+    let start: u64 = 0
+    while start < letters.len() {
+        let end = start + 1
+        while end < letters.len() && letters[end].y - letters[start].y <= std.f64.max(0.8, letters[start].size * 0.1) { end += 1 }
+        let row = letters.slice(start, end)
+        row.sort_by { a, b => a.x.cmp(b.x) }
+        let current: Vec<Letter> = []
+        for i in 0..row.len() {
+            let letter = row[i]
+            if current.len() > 0 {
+                let before = current[current.len() - 1]
+                // Some apps print a letter twice to make it bold.
+                if std.bytes.eq(page.file.view(before.text), page.file.view(letter.text)) && letter.sign == .None && (letter.x - before.x).abs() < letter.size * 0.12 {
+                    current[current.len() - 1].bold = true
+                    continue
+                }
+                let gap = letter.x - before.right
+                let apart = gap > std.f64.max(letter.size, before.size) * 1.2
+                if gap > letter.size * 0.17 && !apart || letter.spaced {
+                    for wall in walls {
+                        if wall.at > (before.x + before.right) / 2.0 && wall.at < (letter.x + letter.right) / 2.0
+                            && wall.from < letter.y - letter.size * 0.5 && wall.to > letter.y - letter.size * 0.1 { apart = true }
+                    }
+                }
+                letter.spaced = letter.spaced && gap > letter.size * 0.05 || gap > letter.size * 0.17
+                if apart { page.pieces.push(new_piece(std.mem.take(mut current))) }
+            }
+            if current.len() == 0 { letter.spaced = false }
+            current.push(letter)
+        }
+        page.pieces.push(new_piece(move current))
+        start = end
+    }
+
+    // Join raised and lowered letters to the line they belong to.
+    let gone = Vec.filled(page.pieces.len(), false)
+    for i in 0..page.pieces.len() {
+        let small = page.pieces[i].size
+        if page.pieces[i].letters.len() > 12 { continue }
+        for j in 0..page.pieces.len() {
+            let size = page.pieces[j].size
+            if i == j || gone[j] || small > size * 0.8 { continue }
+            let up = page.pieces[j].y - page.pieces[i].y
+            let raised = up > size * 0.15 && up < size * 0.7
+            if !raised && !(up < size * -0.05 && up > size * -0.4) { continue }
+            if page.pieces[i].x < page.pieces[j].x - 1.0 || page.pieces[i].x > page.pieces[j].right + size * 0.3 { continue }
+            // It needs a free place in the line.
+            let free = true
+            for letter in page.pieces[j].letters { if overlap(letter.x, letter.right, page.pieces[i].x, page.pieces[i].right) > size * 0.15 { free = false } }
+            if !free { continue }
+            let extra = page.pieces[i].letters.clone()
+            for letter in extra {
+                let moved = letter
+                moved.lift = if raised { 1 } else { -1 }
+                moved.size = size
+                moved.y = page.pieces[j].y
+                page.pieces[j].letters.push(moved)
+            }
+            page.pieces[j].letters.sort_by { a, b => a.x.cmp(b.x) }
+            page.pieces[j].right = std.f64.max(page.pieces[j].right, page.pieces[i].right)
+            gone[i] = true
+            break
+        }
+    }
+    let kept: Vec<Piece> = []
+    for i in 0..page.pieces.len() { if !gone[i] { kept.push(page.pieces[i].clone()) } }
+
+    // Set a list's bullet or number apart from its text.
+    let used = Vec.filled(kept.len(), false)
+    let result: Vec<Piece> = []
+    for i in 0..kept.len() {
+        if used[i] { continue }
+        let piece = kept[i].clone()
+        let cut: u64 = 1
+        while cut < piece.letters.len() && !piece.letters[cut].spaced { cut += 1 }
+        if cut < piece.letters.len() && is_label(page.file, piece.letters.view_of()[..cut]) {
+            piece.label = piece.letters.slice(0, cut)
+            piece.letters = piece.letters.slice(cut, piece.letters.len())
+            piece.x = piece.letters[0].x
+        } else if i + 1 < kept.len() && is_label(page.file, piece.letters) {
+            let next = kept[i + 1]
+            let clear = next.x - piece.right < std.f64.max(next.size * 3.5, 30.0) && next.x > piece.right && (next.y - piece.y).abs() < 2.0
+            for wall in walls { if wall.at > piece.x && wall.at < next.x && wall.from < piece.y - 2.0 && wall.to > piece.y - 2.0 { clear = false } }
+            if clear {
+                let label = std.mem.take(mut piece.letters)
+                piece = next.clone()
+                piece.label = label
+                used[i + 1] = true
+            }
+        }
+        for part in split_leaders(mut page, move piece) { result.push(part.clone()) }
+    }
+    page.pieces = result
+}
+
+// Rows of dots or underscores become leaders, which stretch when the text around them changes.
+fn split_leaders(mut page: Page, move piece: Piece) -> Vec<Piece> {
+    let result: Vec<Piece> = []
+    let from: u64 = 0           // Where the text not yet handed on starts.
+    let i: u64 = 0
+    while i < piece.letters.len() {
+        let text = page.file.view(piece.letters[i].text)
+        let end = i
+        if text.len() == 1 && (text[0] == '.' || text[0] == '_') {
+            while end < piece.letters.len() && std.bytes.eq(page.file.view(piece.letters[end].text), text) { end += 1 }
+        }
+        if end - i < 5 {
+            i = std.num.max(end, i + 1)
+            continue
+        }
+        let dots = text[0] == '.'
+        if i > from { result.push(new_piece(piece.letters.slice(from, i))) }
+        page.rules.push(core.Edge { at: piece.y, from: piece.letters[i].x, to: piece.letters[end - 1].right })
+        page.rule_ink.push(if dots { NO_INK } else { 0 })
+        i = end
+        from = end
+    }
+    if from == 0 { return [piece] }
+    if from < piece.letters.len() { result.push(new_piece(piece.letters.slice(from, piece.letters.len()))) }
+    if result.len() > 0 { result[0].label = piece.label.clone() }
+    for part in mut result { part.letters[0].spaced = false }
+    result
+}
+
+// Lines under or through words belong to them. The rest separate parts of the page, or are blanks to write on.
+fn find_rules(mut page: Page, level: [core.Edge], inks: [u32]) {
+    let order = [i for i in 0..level.len()]
+    order.sort_by { a, b => level[a].at.cmp(level[b].at) }
+    let merged: Vec<core.Edge> = []
+    let merged_ink: Vec<u32> = []
+    for i in order {
+        let e = level[i]
+        let found = false
+        for other in mut merged {
+            if (other.at - e.at).abs() < 1.2 && other.from <= e.to + 3.0 && other.to >= e.from - 3.0 {
+                other.from = std.f64.min(other.from, e.from)
+                other.to = std.f64.max(other.to, e.to)
+                found = true
+                break
+            }
+        }
+        if !found && inks[i] != 0xFFFFFF {
+            merged.push(e)
+            merged_ink.push(inks[i])
+        }
+    }
+    for i in 0..merged.len() {
+        let e = merged[i]
+        let reach = e.from
+        let belongs = false
+        for piece in mut page.pieces {
+            let below = e.at - piece.y
+            // A rule that runs on past the words is theirs only when it is close to them.
+            let under = below > -0.5 && below < piece.size * (if e.to > piece.right + 20.0 || e.from < piece.x - 20.0 { 0.22 } else { 0.3 })
+            let through = below < piece.size * -0.15 && below > piece.size * -0.45
+            if !under && !through || piece.right < e.from || piece.x > e.to { continue }
+            for letter in mut piece.letters {
+                let x = (letter.x + letter.right) / 2.0
+                if x < e.from - 1.0 || x > e.to + 1.0 { continue }
+                if under { letter.under = true } else { letter.struck = true }
+                belongs = true
+                reach = std.f64.max(reach, letter.right)
+            }
+        }
+        if belongs {
+            e.from = reach + 2.0
+            if e.to - e.from < 20.0 { continue }
+        }
+        if e.to - e.from < 8.0 { continue }
+        page.rules.push(e)
+        page.rule_ink.push(merged_ink[i])
+    }
+}
+
+struct Writer {
+    out: std.bytes.Bytes
+    cursor: f64 = 0.0           // How far down the page the text written so far reaches.
+    fresh: bool = true          // Nothing on this page has been closed off yet.
+    after_table: bool = false   // Word joins tables that touch.
+    pictures: u64 = 0
+    first_picture: u64 = 0      // The number of the page's first picture.
+    floating: std.bytes.Bytes   // Pictures placed on the page itself. Word would place them by the cell if they were in a table.
+    footers: Vec<std.bytes.Bytes> = []
+    foot: f64 = 0.0             // How far the page's footer is from its bottom edge.
+    footed: bool = false
+    body: f64 = 11.0            // The document's usual letter size.
+}
+
+fn twips(points: f64) -> i64 { std.f64.round(std.f64.max(-31000.0, std.f64.min(31000.0, points * 20.0))).to_i64() }
+
+fn emu(points: f64) -> i64 { std.f64.round(points * 12700.0).to_i64() }
+
+fn push_color(mut out: std.bytes.Bytes, ink: u32) { out.push_hex(ink.to_u64(), 6, .Upper) }
+
+fn push_text(mut out: std.bytes.Bytes, text: [u8]) {
+    for c in std.text.from_utf8_lossy(text).chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            // Joined letters, which Word would not find as words.
+            0xFB00 => out.push_str("ff"),
+            0xFB01 => out.push_str("fi"),
+            0xFB02 => out.push_str("fl"),
+            0xFB03 => out.push_str("ffi"),
+            0xFB04 => out.push_str("ffl"),
+            0xF0B7 => out.push_str("•"),
+            0xF0A7 | 0xF06E => out.push_str("▪"),
+            0xF0D8 => out.push_str("➢"),
+            0xF0FC => out.push_str("✓"),
+            0xAD | 0xFFFE | 0xFFFF => {},
+            _ => if c >= 32 { let _ = out.push_scalar(c) },
+        }
+    }
+}
+
+// The family Word knows a font by. PDFs name fonts like TimesNewRomanPS-BoldMT.
+fn family(name: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(name)
+    let known = [("TimesNewRoman", "Times New Roman"), ("Times", "Times New Roman"), ("CourierNew", "Courier New"), ("Courier", "Courier New"),
+        ("ArialNarrow", "Arial Narrow"), ("ArialMT", "Arial"), ("Arial-", "Arial"), ("Arial,", "Arial"), ("HelveticaNeue", "Helvetica Neue"), ("Helvetica", "Helvetica"),
+        ("ComicSans", "Comic Sans MS"), ("TrebuchetMS", "Trebuchet MS"), ("SymbolMT", "Symbol"), (".SF", "Helvetica Neue"), ("SFPro", "Helvetica Neue"),
+        ("PingFang", "PingFang SC"), ("STSong", "SimSun"), ("MicrosoftYaHei", "Microsoft YaHei")]
+    for pair in known { if text.starts_with(pair.0) { return pair.1.clone() } }
+    // Drop the style and foundry marks, then space out the words.
+    let end: u64 = 0
+    while end < name.len() && name[end] != '-' && name[end] != ',' { end += 1 }
+    for mark in ["PSMT", "MT", "PS", "LTStd", "Std", "Pro"] {
+        if end > mark.len() + 2 && std.bytes.eq(name[(end - mark.len())..end], mark) {
+            end -= mark.len()
+            break
+        }
+    }
+    let result = std.bytes.Bytes.new()
+    for i in 0..end {
+        let upper = name[i] >= 'A' && name[i] <= 'Z'
+        if i > 0 && upper && name[i - 1] >= 'a' && name[i - 1] <= 'z' { result.push_byte(' ') }
+        if name[i] == '&' || name[i] == '<' || name[i] == '"' || name[i] < 32 { continue }
+        result.push_byte(name[i])
+    }
+    std.text.from_utf8_lossy(result)
+}
+
+fn has_word(name: [u8], words: [str]) -> bool {
+    for word in words { if std.bytes.find(name, 0, name.len(), word) < name.len() { return true } }
+    false
+}
+
+fn is_bold(page: Page, letter: Letter) -> bool {
+    if letter.bold { return true }
+    if letter.font >= page.fonts.len() { return false }
+    let font = page.fonts[letter.font]
+    font.flags & 0x40000 != 0 || has_word(page.file.view(font.name), ["Bold", "Black", "Heavy", "Demi", "-Bd", "-Blk"])
+}
+
+fn is_slanted(page: Page, letter: Letter) -> bool {
+    if letter.font >= page.fonts.len() { return false }
+    let font = page.fonts[letter.font]
+    font.flags & 64 != 0 || has_word(page.file.view(font.name), ["Italic", "Oblique", "-It", "BdIt"])
+}
+
+fn same_look(page: Page, a: Letter, b: Letter) -> bool {
+    a.sign == b.sign && a.ink == b.ink && a.shade == b.shade && a.lift == b.lift && a.under == b.under && a.struck == b.struck
+        && (a.size - b.size).abs() < 0.3 && (a.font == b.font || a.font < page.fonts.len() && b.font < page.fonts.len()
+            && std.bytes.eq(page.file.view(page.fonts[a.font].name), page.file.view(page.fonts[b.font].name)))
+        && is_bold(page, a) == is_bold(page, b)
+}
+
+// `shade` is the color already behind the paragraph or cell.
+fn push_look(mut w: Writer, page: Page, letter: Letter, shade: u32) {
+    w.out.push_str("<w:rPr>")
+    if letter.sign != .None {
+        w.out.push_str(r#"<w:rFonts w:ascii="Segoe UI Symbol" w:hAnsi="Segoe UI Symbol" w:eastAsia="MS Gothic" w:cs="Segoe UI Symbol"/>"#)
+    } else if letter.font < page.fonts.len() {
+        let name = family(page.file.view(page.fonts[letter.font].name))
+        if name.len() > 0 { w.out.push_str("<w:rFonts w:ascii=\"$name\" w:hAnsi=\"$name\" w:eastAsia=\"$name\" w:cs=\"$name\"/>") }
+    }
+    if is_bold(page, letter) { w.out.push_str("<w:b/>") }
+    if is_slanted(page, letter) { w.out.push_str("<w:i/>") }
+    if letter.struck { w.out.push_str("<w:strike/>") }
+    // Pale words on a background that was lost would vanish.
+    let behind = if letter.shade == NO_INK { shade } else { letter.shade }
+    let pale = (letter.ink >> 16) + (letter.ink >> 8 & 255) + (letter.ink & 255) > 690 && (behind == NO_INK || behind == 0xFFFFFF)
+    if letter.ink != 0 && !pale {
+        w.out.push_str(r#"<w:color w:val=""#)
+        push_color(mut w.out, letter.ink)
+        w.out.push_str("\"/>")
+    }
+    let half = std.num.max(2, std.f64.round(letter.size * 2.0).to_i64())
+    w.out.push_str("<w:sz w:val=\"$half\"/><w:szCs w:val=\"$half\"/>")
+    if letter.under { w.out.push_str(r#"<w:u w:val="single"/>"#) }
+    if letter.shade != NO_INK && letter.shade != shade && !(letter.shade == 0xFFFFFF && shade == NO_INK) {
+        w.out.push_str(r#"<w:shd w:val="clear" w:color="auto" w:fill=""#)
+        push_color(mut w.out, letter.shade)
+        w.out.push_str("\"/>")
+    }
+    if letter.lift != 0 { w.out.push_str(if letter.lift > 0 { r#"<w:vertAlign w:val="superscript"/>"# } else { r#"<w:vertAlign w:val="subscript"/>"# }) }
+    w.out.push_str("</w:rPr>")
+}
+
+fn push_letters(mut w: Writer, page: Page, letters: [Letter], shade: u32) {
+    let i: u64 = 0
+    while i < letters.len() {
+        let end = i + 1
+        while end < letters.len() && same_look(page, letters[i], letters[end]) { end += 1 }
+        w.out.push_str("<w:r>")
+        push_look(mut w, page, letters[i], shade)
+        w.out.push_str(r#"<w:t xml:space="preserve">"#)
+        for letter in letters[i..end] {
+            if letter.spaced { w.out.push_byte(' ') }
+            match letter.sign {
+                .None => push_text(mut w.out, page.file.view(letter.text)),
+                .Box => w.out.push_str("☐"),
+                .Ticked => w.out.push_str("☒"),
+                .Dot => w.out.push_str("•"),
+            }
+        }
+        w.out.push_str("</w:t></w:r>")
+        i = end
+    }
+}
+
+fn is_wide_script(file: core.pdf.File, letter: Letter) -> bool {
+    for c in std.text.from_utf8_lossy(file.view(letter.text)).chars() { return c >= 0x2E80 && c < 0xA000 || c >= 0xF900 && c < 0xFB00 || c >= 0xFF00 && c < 0xFFF0 }
+    false
+}
+
+// A paragraph with nothing in it, to hold a place or keep tables apart.
+fn push_gap(mut w: Writer, height: f64) {
+    w.out.push_str("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"${std.num.max(20i64, twips(height))}\" w:lineRule=\"exact\"/></w:pPr>")
+    w.out.push_str("</w:p>")
+    w.after_table = false
+    w.cursor += std.f64.max(1.0, height)
+}
+
+// How a paragraph is laid out. `top` is where its first line starts and `pitch` how far apart its lines are.
+struct Shape { top: f64, pitch: f64, left: f64, first: f64, right: f64, align: str, list: u64, shade: u32, outline: u64 }
+
+// Open a paragraph and move past its lines. The caller writes the text and closes it.
+fn open_paragraph(mut w: Writer, shape: Shape, lines: u64, stops: str, border: u32) {
+    let before = std.f64.max(0.0, shape.top - w.cursor)
+    w.out.push_str("<w:p><w:pPr>")
+    if shape.list > 0 { w.out.push_str("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"${shape.list}\"/></w:numPr>") }
+    if border != NO_INK {
+        w.out.push_str(r#"<w:pBdr><w:bottom w:val="single" w:sz="4" w:space="0" w:color=""#)
+        push_color(mut w.out, border)
+        // Word joins rules that follow each other, and draws only this one between them.
+        w.out.push_str("\"/><w:between w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"")
+        push_color(mut w.out, border)
+        w.out.push_str("\"/></w:pBdr>")
+    }
+    if shape.shade != NO_INK {
+        w.out.push_str(r#"<w:shd w:val="clear" w:color="auto" w:fill=""#)
+        push_color(mut w.out, shape.shade)
+        w.out.push_str("\"/>")
+    }
+    if !stops.is_empty() { w.out.push_str("<w:tabs>$stops</w:tabs>") }
+    w.out.push_str("<w:spacing w:before=\"${twips(before)}\" w:after=\"0\" w:line=\"${std.num.max(20i64, twips(shape.pitch))}\" w:lineRule=\"exact\"/>")
+    w.out.push_str("<w:ind w:left=\"${twips(shape.left)}\" w:right=\"${twips(shape.right)}\"")
+    if shape.first < 0.0 { w.out.push_str(" w:hanging=\"${twips(-shape.first)}\"") } else { w.out.push_str(" w:firstLine=\"${twips(shape.first)}\"") }
+    w.out.push_str("/>")
+    if !shape.align.is_empty() { w.out.push_str("<w:jc w:val=\"${shape.align}\"/>") }
+    if shape.outline > 0 { w.out.push_str("<w:outlineLvl w:val=\"${shape.outline - 1}\"/>") }
+    w.out.push_str("</w:pPr>")
+    w.cursor = w.cursor + before + shape.pitch * lines.to_f64()
+    w.after_table = false
+}
+
+// Where a line starts and how tall it is, so that its letters stand where the page has them.
+const RISE: f64 = 0.8
+
+fn line_shape(w: Writer, y: f64, size: f64) -> (f64, f64) {
+    let top = std.f64.max(w.cursor, y - size * 1.17 * RISE)
+    let pitch = std.f64.max(size * 0.95, std.f64.min(size * 1.3, (y - top) / RISE))
+    (top, pitch)
+}
+
+fn left_of(piece: Piece) -> f64 { if piece.label.len() > 0 { piece.label[0].x } else { piece.x } }
+
+fn first_word(piece: Piece) -> f64 {
+    let end: u64 = 1
+    while end < piece.letters.len() && !piece.letters[end].spaced { end += 1 }
+    piece.letters[end - 1].right - piece.x
+}
+
+// Whether `next` carries on the paragraph that `lines` started. `edge` is how far right its text may go.
+fn carries_on(page: Page, lines: [u64], next: Piece, edge: f64, pitch: f64) -> bool {
+    let last = page.pieces[lines[lines.len() - 1]]
+    let step = next.y - last.y
+    if next.label.len() > 0 || next.letters[0].sign != .None || (next.size - last.size).abs() > last.size * 0.12 || step < last.size * 0.85 || step > last.size * 2.0 { return false }
+    if lines.len() > 1 && (step - pitch).abs() > last.size * 0.15 { return false }
+    if is_bold(page, last.letters[0]) != is_bold(page, next.letters[0]) && is_bold(page, last.letters[last.letters.len() - 1]) != is_bold(page, next.letters[0]) { return false }
+    if is_slanted(page, last.letters[last.letters.len() - 1]) != is_slanted(page, next.letters[0]) { return false }
+    let first = page.pieces[lines[0]]
+    if lines.len() > 1 || first.label.len() > 0 {
+        let body = if lines.len() > 1 { page.pieces[lines[1]].x } else { first.x }
+        if (next.x - body).abs() > 2.5 { return false }
+    } else if next.x > first.x + 2.5 || next.x < first.x - last.size * 4.0 { return false }
+    // The next line's first word would have fitted, so the line was ended on purpose.
+    last.right + last.size * 0.25 + first_word(next) > edge - 1.0
+}
+
+fn write_paragraph(mut w: Writer, page: Page, lines: [u64], box: core.Cell, edge: f64) {
+    let first = page.pieces[lines[0]]
+    let last = page.pieces[lines[lines.len() - 1]]
+    let count = lines.len()
+    let shape = Shape { top: 0.0, pitch: 0.0, left: first.x - box.x, first: 0.0, right: 0.0, align: "", list: 0, shade: NO_INK, outline: 0 }
+    let (top, pitch) = line_shape(w, first.y, first.size)
+    if count > 1 {
+        pitch = (last.y - first.y) / (count - 1).to_f64()
+        top = first.y - pitch * RISE
+    }
+    shape.top = top
+    shape.pitch = pitch
+    let end = box.x + box.width
+    if count > 1 {
+        let left = page.pieces[lines[1]].x
+        let ragged = false
+        for i in 0..(count - 1) { if (page.pieces[lines[i]].right - edge).abs() > 1.5 { ragged = true } }
+        if !ragged && count > 2 { shape.align = "both" }
+        shape.left = left - box.x
+        shape.first = first.x - left
+        shape.right = std.f64.min(end - edge - first.size * 0.4, end - box.x - 20.0)
+    } else {
+        // One line may grow past the box a little, because another font can be wider.
+        let before = first.x - box.x
+        let after = end - first.right
+        if first.label.len() == 0 && before > first.size * 2.0 && (before - after).abs() < 4.0 {
+            shape.align = "center"
+            shape.left = 0.0
+        } else if first.label.len() == 0 && after < 3.0 && before > box.width * 0.4 {
+            shape.align = "right"
+            shape.left = 0.0
+            shape.right = after
+        } else { shape.right = std.f64.min(0.0, after - (first.right - first.x) * 0.2) }
+    }
+    let stops = ""
+    if first.label.len() > 0 {
+        shape.first = first.label[0].x - box.x - shape.left
+        if first.label.len() == 1 { shape.list = bullet_of(page.file, first.label[0]) }
+        stops.push("<w:tab w:val=\"left\" w:pos=\"${twips(shape.left)}\"/>")
+    }
+    // A background wider than the words belongs to the whole paragraph.
+    let letters: u64 = 0
+    let shade = first.letters[0].shade
+    for line in lines {
+        letters += page.pieces[line].letters.len()
+        for letter in page.pieces[line].letters { if letter.shade != shade { shade = NO_INK } }
+    }
+    if shade != 0xFFFFFF { shape.shade = shade }
+    if letters < 120 && first.size >= w.body * 1.2 { shape.outline = if first.size >= w.body * 1.7 { 1 } else if first.size >= w.body * 1.4 { 2 } else { 3 } }
+    open_paragraph(mut w, shape, count, stops, NO_INK)
+    if first.label.len() > 0 && shape.list == 0 {
+        push_letters(mut w, page, first.label, shape.shade)
+        w.out.push_str("<w:r><w:tab/></w:r>")
+    }
+    for i in 0..count {
+        let piece = page.pieces[lines[i]]
+        if i == 0 {
+            push_letters(mut w, page, piece.letters, shape.shade)
+            continue
+        }
+        let before = page.pieces[lines[i - 1]].letters[page.pieces[lines[i - 1]].letters.len() - 1]
+        let line = piece.letters.clone()
+        line[0].spaced = !std.bytes.eq(page.file.view(before.text), "-") && !std.bytes.eq(page.file.view(before.text), "\u{AD}")
+            && !(is_wide_script(page.file, before) && is_wide_script(page.file, line[0]))
+        push_letters(mut w, page, line, shape.shade)
+    }
+    w.out.push_str("</w:p>")
+}
+
+// Text and blanks side by side, held in place by tab stops.
+fn write_row(mut w: Writer, page: Page, row: [Item], box: core.Cell) {
+    let y = 0.0
+    let size = 0.0
+    let ink: u32 = 0
+    for item in row {
+        if item.kind == .Text {
+            size = std.f64.max(size, page.pieces[item.index].size)
+            y = std.f64.max(y, page.pieces[item.index].y)
+        } else { ink = page.rule_ink[item.index] }
+    }
+    if size == 0.0 {
+        // Nothing but a rule.
+        let rule = page.rules[row[0].index]
+        if row.len() == 1 && ink != NO_INK {
+            let height = std.f64.max(1.0, std.f64.min(8.0, rule.at - w.cursor))
+            let shape = Shape { top: rule.at - height, pitch: height, left: rule.from - box.x, first: 0.0, right: box.x + box.width - rule.to,
+                align: "", list: 0, shade: NO_INK, outline: 0 }
+            open_paragraph(mut w, shape, 1, "", ink)
+            w.out.push_str("</w:p>")
+            return
+        }
+        size = 10.0
+        y = rule.at
+    }
+    let (top, pitch) = line_shape(w, y, size)
+    let start = if row[0].kind == .Text { page.pieces[row[0].index].x } else { row[0].x }
+    let shape = Shape { top, pitch, left: start - box.x, first: 0.0, right: -20.0, align: "", list: 0, shade: NO_INK, outline: 0 }
+    let labelled = row[0].kind == .Text && page.pieces[row[0].index].label.len() > 0
+    if labelled { shape.first = page.pieces[row[0].index].label[0].x - start }
+    let stops = ""
+    let reach = start
+    if labelled { stops.push("<w:tab w:val=\"left\" w:pos=\"${twips(start - box.x)}\"/>") }
+    for i in 0..row.len() {
+        let item = row[i]
+        if item.kind != .Text {
+            if item.x > reach + 3.0 { stops.push("<w:tab w:val=\"left\" w:pos=\"${twips(item.x - box.x)}\"/>") }
+            let leader = if page.rule_ink[item.index] == NO_INK { "dot" } else { "underscore" }
+            stops.push("<w:tab w:val=\"left\" w:leader=\"$leader\" w:pos=\"${twips(item.right - box.x)}\"/>")
+        } else if i > 0 && item.x > reach + 1.0 {
+            if i + 1 == row.len() && item.right > box.x + box.width - 3.0 {
+                stops.push("<w:tab w:val=\"right\" w:pos=\"${twips(item.right - box.x)}\"/>")
+            } else { stops.push("<w:tab w:val=\"left\" w:pos=\"${twips(item.x - box.x)}\"/>") }
+        }
+        reach = std.f64.max(reach, item.right)
+    }
+    open_paragraph(mut w, shape, 1, stops, NO_INK)
+    reach = start
+    for i in 0..row.len() {
+        let item = row[i]
+        if item.kind != .Text {
+            if item.x > reach + 3.0 { w.out.push_str("<w:r><w:tab/></w:r>") }
+            w.out.push_str("<w:r><w:tab/></w:r>")
+        } else {
+            let piece = page.pieces[item.index]
+            if i > 0 && item.x > reach + 1.0 { w.out.push_str("<w:r><w:tab/></w:r>") }
+            if piece.label.len() > 0 {
+                push_letters(mut w, page, piece.label, NO_INK)
+                w.out.push_str(if i == 0 { "<w:r><w:tab/></w:r>" } else { r#"<w:r><w:t xml:space="preserve"> </w:t></w:r>"# })
+            }
+            push_letters(mut w, page, piece.letters, NO_INK)
+        }
+        reach = std.f64.max(reach, item.right)
+    }
+    w.out.push_str("</w:p>")
+}
+
+fn push_drawing(mut out: std.bytes.Bytes, number: u64, area: core.Cell, floating: bool) {
+    let wide = emu(std.f64.max(area.width, 1.0))
+    let tall = emu(std.f64.max(area.height, 1.0))
+    out.push_str("<w:r><w:drawing>")
+    if floating {
+        out.push_str("<wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"$number\" behindDoc=\"1\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/>")
+        out.push_str("<wp:positionH relativeFrom=\"page\"><wp:posOffset>${emu(area.x)}</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"page\"><wp:posOffset>${emu(area.y)}</wp:posOffset></wp:positionV>")
+    } else { out.push_str(r#"<wp:inline distT="0" distB="0" distL="0" distR="0">"#) }
+    out.push_str("<wp:extent cx=\"$wide\" cy=\"$tall\"/>")
+    if floating { out.push_str("<wp:wrapNone/>") }
+    out.push_str("<wp:docPr id=\"$number\" name=\"Picture $number\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">")
+    out.push_str("<pic:nvPicPr><pic:cNvPr id=\"$number\" name=\"Picture $number\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"picture$number\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>")
+    out.push_str("<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"$wide\" cy=\"$tall\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>")
+    out.push_str(if floating { "</wp:anchor></w:drawing></w:r>" } else { "</wp:inline></w:drawing></w:r>" })
+}
+
+fn write_table(mut w: Writer, page: Page, grid: Grid, items: [Item], box: core.Cell) {
+    let wide = grid.x.len() - 1
+    let tall = grid.y.len() - 1
+    let gap = grid.y[0] - w.cursor
+    if gap >= 1.0 || w.after_table { push_gap(mut w, gap) }
+    w.out.push_str("<w:tbl><w:tblPr><w:tblW w:w=\"${twips(grid.x[wide] - grid.x[0])}\" w:type=\"dxa\"/><w:tblInd w:w=\"${twips(grid.x[0] - box.x)}\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/>")
+    w.out.push_str(r#"<w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>"#)
+    for i in 0..wide { w.out.push_str("<w:gridCol w:w=\"${twips(grid.x[i + 1]) - twips(grid.x[i])}\"/>") }
+    w.out.push_str("</w:tblGrid>")
+    let owner = Vec.filled(wide * tall, 0u64)
+    for n in 0..grid.blocks.len() {
+        let block = grid.blocks[n]
+        for j in block.top..block.bottom { for i in block.left..block.right { owner[j * wide + i] = n } }
+    }
+    // Every item goes to exactly one cell, the nearest when it lies outside, so nothing is lost or repeated.
+    let homes: Vec<u64> = []
+    for item in items {
+        let at = middle(item)
+        let i: u64 = 0
+        let j: u64 = 0
+        while i + 1 < wide && at.x >= grid.x[i + 1] { i += 1 }
+        while j + 1 < tall && at.y >= grid.y[j + 1] { j += 1 }
+        homes.push(owner[j * wide + i])
+    }
+    for j in 0..tall {
+        // A low row with single lines keeps its height, so that rounding does not push the page along. Others can grow.
+        let height = grid.y[j + 1] - grid.y[j]
+        let steady = height < 40.0
+        for n in 0..items.len() {
+            let block = grid.blocks[homes[n]]
+            if block.top != j { continue }
+            let room = if items[n].kind == .Text { -1.0 } else { 2.5 }
+            if block.bottom > j + 1 || items[n].top < grid.y[j] - 0.5 || items[n].bottom > grid.y[j + 1] - room { steady = false }
+            for k in 0..n { if homes[k] == homes[n] && items[k].kind == .Text && items[n].kind == .Text && items[n].top > items[k].top + 3.0 { steady = false } }
+        }
+        let rule = if steady { "exact" } else { "atLeast" }
+        w.out.push_str("<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val=\"${std.num.max(20i64, twips(grid.y[j + 1]) - twips(grid.y[j]) - (if steady { 0i64 } else { 15i64 }))}\" w:hRule=\"$rule\"/></w:trPr>")
+        let i: u64 = 0
+        while i < wide {
+            let block = grid.blocks[owner[j * wide + i]]
+            let area = core.Cell { x: grid.x[block.left], y: grid.y[block.top], width: grid.x[block.right] - grid.x[block.left], height: grid.y[block.bottom] - grid.y[block.top] }
+            w.out.push_str("<w:tc><w:tcPr><w:tcW w:w=\"${twips(grid.x[block.right]) - twips(grid.x[block.left])}\" w:type=\"dxa\"/>")
+            if block.right - block.left > 1 { w.out.push_str("<w:gridSpan w:val=\"${block.right - block.left}\"/>") }
+            if block.bottom - block.top > 1 { w.out.push_str(if j == block.top { r#"<w:vMerge w:val="restart"/>"# } else { "<w:vMerge/>" }) }
+            w.out.push_str("<w:tcBorders>")
+            for k in 0..4u64 {
+                if block.sides[k] == NO_INK { continue }
+                let side = ["top", "left", "bottom", "right"][k]
+                w.out.push_str("<w:$side w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"")
+                push_color(mut w.out, block.sides[k])
+                w.out.push_str("\"/>")
+            }
+            w.out.push_str("</w:tcBorders>")
+            if block.shade != NO_INK && block.shade != 0xFFFFFF {
+                w.out.push_str(r#"<w:shd w:val="clear" w:color="auto" w:fill=""#)
+                push_color(mut w.out, block.shade)
+                w.out.push_str("\"/>")
+            }
+            w.out.push_str("</w:tcPr>")
+            w.after_table = true
+            if j == block.top {
+                let inside: Vec<Item> = []
+                for n in 0..items.len() { if homes[n] == owner[j * wide + i] { inside.push(items[n]) } }
+                w.cursor = area.y
+                if inside.len() > 0 { write_flow(mut w, page, inside, area, false) }
+            }
+            // A cell has to end with a paragraph.
+            if w.after_table { push_gap(mut w, 1.0) }
+            w.out.push_str("</w:tc>")
+            i = block.right
+        }
+        w.out.push_str("</w:tr>")
+    }
+    w.out.push_str("</w:tbl>")
+    // Rows come out a little taller in Word. The next gap makes up for it.
+    w.cursor = grid.y[tall] + std.f64.min(tall.to_f64() * 0.3, 4.0)
+    w.after_table = true
+}
+
+fn grid_area(grid: Grid) -> core.Cell {
+    core.Cell { x: grid.x[0], y: grid.y[0], width: grid.x[grid.x.len() - 1] - grid.x[0], height: grid.y[grid.y.len() - 1] - grid.y[0] }
+}
+
+// Whether one cell holds all of it.
+fn fits(grid: Grid, item: Item) -> bool {
+    for block in grid.blocks {
+        if item.x > grid.x[block.left] - 3.0 && item.right < grid.x[block.right] + 3.0 && item.top > grid.y[block.top] - 3.0 && item.bottom < grid.y[block.bottom] + 3.0 { return true }
+    }
+    false
+}
+
+// Items from `start` that share its height, ordered from the left. `least` is how much of it they share.
+fn row_from(items: [Item], start: u64, least: f64) -> Vec<Item> {
+    let row: Vec<Item> = [items[start]]
+    for i in (start + 1)..items.len() {
+        let next = items[i]
+        let beside = false
+        for k in 0..row.len() {
+            let item = row[k]
+            // Things beside the same tall table can be far above and below each other.
+            if k > 0 && (item.kind == .Table || item.kind == .Picture) { continue }
+            let shared = overlap(item.top, item.bottom, next.top, next.bottom)
+            if shared > std.f64.min(item.bottom - item.top, next.bottom - next.top) * (if next.x < item.right && item.x < next.right { 0.5 } else { least }) { beside = true }
+        }
+        if !beside { break }
+        row.push(next)
+    }
+    row.sort_by { a, b => match a.x.cmp(b.x) { .Equal => a.top.cmp(b.top), other => other } }
+    row
+}
+
+// Look for columns starting at item `start`. Return where they end and the free stripes between them.
+fn columns(items: [Item], start: u64) -> (u64, Vec<core.Edge>) {
+    let gutters: Vec<core.Edge> = []        // `at` is unused.
+    // A label can stand level with the middle of two lines.
+    let row = row_from(items, start, 0.25)
+    if row.len() < 2 { return (start, gutters) }
+    let reach = row[0].right
+    let boxed = row[0].kind == .Table
+    for item in row {
+        // A table shows where it starts, so the space beside it can be small.
+        if item.x - reach > (if boxed || item.kind == .Table { 1.0 } else { 7.0 }) { gutters.push(core.Edge { at: 0.0, from: reach, to: item.x }) }
+        if item.right >= reach { boxed = item.kind == .Table }
+        reach = std.f64.max(reach, item.right)
+    }
+    let end = start
+    let floor = items[start].bottom
+    let paired: u64 = 0                 // Rows with something in more than one column.
+    let tall = false
+    let last = start                    // One past the last row that has.
+    let k = start
+    while k < items.len() {
+        let next = row_from(items, k, 0.25)
+        if next[0].top > floor + 45.0 { break }
+        let left: Vec<core.Edge> = []
+        for gutter in gutters {
+            let pieces: Vec<core.Edge> = [gutter]
+            let least = std.f64.min(6.0, (gutter.to - gutter.from) * 0.5)
+            for item in next {
+                let rest: Vec<core.Edge> = []
+                for part in pieces {
+                    if item.right <= part.from || item.x >= part.to { rest.push(part) } else {
+                        if item.x - part.from > least { rest.push(core.Edge { at: 0.0, from: part.from, to: item.x }) }
+                        if part.to - item.right > least { rest.push(core.Edge { at: 0.0, from: item.right, to: part.to }) }
+                    }
+                }
+                pieces = rest
+            }
+            let best = core.Edge { at: 0.0, from: 0.0, to: 0.0 }
+            for part in pieces { if part.to - part.from > best.to - best.from { best = part } }
+            if best.to > best.from { left.push(best) }
+        }
+        if left.len() == 0 || left.len() < gutters.len() && paired >= 3 { break }
+        gutters = left
+        let beside = last > start && last == k && next[0].top < floor - 3.0
+        let sides: Vec<u64> = []
+        for item in next {
+            let side: u64 = 0
+            for gutter in gutters { if item.x >= gutter.to - 0.01 { side += 1 } }
+            // Two lines beside one taller thing cannot share a line of text.
+            if !sides.contains(side) { sides.push(side) } else if next.len() > sides.len() && item.kind == .Text {
+                for other in next { if other.kind == .Text && other.x < item.right && item.x < other.right && other.top < item.top - 3.0 { tall = true } }
+            }
+            if item.kind == .Table || item.kind == .Picture { tall = true }
+            floor = std.f64.max(floor, item.bottom)
+        }
+        k += next.len()
+        // A column can run on after the others end, as long as its lines stay close.
+        if sides.len() > 1 || beside || k > last + 1 && last > start && next[0].top - items[last - 1].bottom < (next[0].bottom - next[0].top) * 0.6 && last == end {
+            if sides.len() > 1 { paired += 1 }
+            last = k
+            end = k
+        }
+    }
+    if paired >= 3 || tall && paired >= 1 { (last, gutters) } else { (start, []) }
+}
+
+fn write_flow(mut w: Writer, page: Page, all: [Item], box: core.Cell, body: bool) {
+    // Give each table what lies inside it.
+    let tables: Vec<Item> = [item for item in all if item.kind == .Table]
+    tables.sort_by { a, b => ((b.right - b.x) * (b.bottom - b.top)).cmp((a.right - a.x) * (a.bottom - a.top)) }
+    let inside: Vec<Vec<Item>> = []
+    let outer: Vec<Item> = []
+    for table in tables {
+        let nested = false
+        for other in outer { if other.index != table.index && holds(core.Cell { x: other.x, y: other.top, width: other.right - other.x, height: other.bottom - other.top }, middle(table).x, middle(table).y) { nested = true } }
+        if !nested {
+            outer.push(table)
+            inside.push([])
+        }
+    }
+    let items: Vec<Item> = outer.clone()
+    for item in all {
+        let placed = false
+        for t in 0..outer.len() {
+            if placed || item.kind == .Table && item.index == outer[t].index { continue }
+            let other = outer[t]
+            if holds(core.Cell { x: other.x, y: other.top, width: other.right - other.x, height: other.bottom - other.top }, middle(item).x, middle(item).y)
+                && (item.kind != .Picture || fits(page.grids[other.index], item)) {
+                inside[t].push(item)
+                placed = true
+            }
+        }
+        if !placed && item.kind != .Table { items.push(item) }
+    }
+    // A picture beside or behind other things floats at its place on the page.
+    let flat: Vec<Item> = []
+    for item in items {
+        let alone = true
+        if item.kind == .Picture {
+            for other in items { if !(other.kind == .Picture && other.index == item.index) && overlap(item.top, item.bottom, other.top, other.bottom) > 1.0 { alone = false } }
+            if !alone || page.whole { push_drawing(mut w.floating, w.first_picture + item.index, page.pictures[item.index], true) }
+        }
+        if alone && !page.whole { flat.push(item) }
+    }
+    flat.sort_by { a, b => a.top.cmp(b.top) }
+
+    let i: u64 = 0
+    while i < flat.len() {
+        let (end, gutters) = columns(flat, i)
+        if end > i {
+            let extra: Vec<Item> = []
+            for item in flat.view_of()[i..end] {
+                if item.kind != .Table { continue }
+                for t in 0..outer.len() { if outer[t].index == item.index { for child in inside[t] { extra.push(child) } } }
+            }
+            write_columns(mut w, page, flat.view_of()[i..end], extra, gutters, box, body)
+            i = end
+            continue
+        }
+        let row: Vec<Item> = []
+        // What lies under something else in the row waits for the next one.
+        let under: Vec<Item> = []
+        let found = row_from(flat, i, 0.5)
+        for item in found {
+            let lower = false
+            for other in found {
+                if other.kind != .Text || other.x > item.right - 1.0 || item.x > other.right - 1.0 { continue }
+                if item.kind == .Text && other.top < item.top - 3.0 || item.kind == .Rule && other.top < item.top { lower = true }
+            }
+            if lower { under.push(item) } else { row.push(item) }
+        }
+        if under.len() > 0 {
+            under.sort_by { a, b => a.top.cmp(b.top) }
+            for k in 0..row.len() { flat[i + k] = row[k] }
+            for k in 0..under.len() { flat[i + row.len() + k] = under[k] }
+        }
+        let item = row[0]
+        if item.kind == .Table {
+            let own: Vec<Item> = []
+            for t in 0..outer.len() { if outer[t].index == item.index { own = inside[t].clone() } }
+            write_table(mut w, page, page.grids[item.index], own, box)
+            // Anything beside the table follows it.
+            i += 1
+            if row.len() > 1 {
+                let rest = [other for other in row if other.kind != .Table || other.index != item.index]
+                rest.sort_by { a, b => a.top.cmp(b.top) }
+                for k in 0..rest.len() { flat[i + k] = rest[k] }
+            }
+            continue
+        }
+        if item.kind == .Picture {
+            let area = page.pictures[item.index]
+            let before = std.f64.max(0.0, area.y - w.cursor)
+            w.out.push_str("<w:p><w:pPr><w:spacing w:before=\"${twips(before)}\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:left=\"${twips(area.x - box.x)}\" w:right=\"-400\"/></w:pPr>")
+                    push_drawing(mut w.out, w.first_picture + item.index, area, false)
+            w.out.push_str("</w:p>")
+            w.cursor = area.y + area.height
+            w.after_table = false
+            i += 1
+            continue
+        }
+        if row.len() > 1 || item.kind != .Text {
+            let line = [other for other in row if other.kind != .Table && other.kind != .Picture]
+            write_row(mut w, page, line, box)
+            i += 1
+            let k: u64 = 0
+            // Leave tables and pictures in the row for the next round.
+            for other in row {
+                if other.kind == .Table || other.kind == .Picture {
+                    flat[i + row.len() - 2 - k] = other
+                    k += 1
+                }
+            }
+            i += line.len() - 1
+            continue
+        }
+        // Lines that follow at an even distance show how far right the text goes.
+        let run: Vec<u64> = [item.index]
+        let edge = page.pieces[item.index].right
+        let k = i + 1
+        let step: f64 = 0.0
+        while k < flat.len() && flat[k].kind == .Text && row_from(flat, k, 0.5).len() == 1 {
+            let next = page.pieces[flat[k].index]
+            let last = page.pieces[run[run.len() - 1]]
+            let gap = next.y - last.y
+            if gap > last.size * 2.0 || step > 0.0 && (gap - step).abs() > last.size * 0.15 || (next.size - last.size).abs() > last.size * 0.12 { break }
+            step = gap
+            run.push(flat[k].index)
+            edge = std.f64.max(edge, next.right)
+            k += 1
+        }
+        let count: u64 = 1
+        while count < run.len() && carries_on(page, run.view_of()[..count], page.pieces[run[count]], edge, step) { count += 1 }
+        write_paragraph(mut w, page, run.view_of()[..count], box, edge)
+        i += count
+    }
+}
+
+// Long columns of text stay columns. Anything else side by side is a table without lines.
+// `extra` holds what lies inside the tables among `items`.
+fn write_columns(mut w: Writer, page: Page, items: [Item], extra: [Item], gutters: [core.Edge], box: core.Cell, body: bool) {
+    let count = gutters.len() + 1
+    let sorted: Vec<Vec<Item>> = [[] for _ in 0..count]
+    let left = items[0].x
+    let right = items[0].right
+    let top = items[0].top
+    for item in items {
+        let side: u64 = 0
+        for gutter in gutters { if item.x >= gutter.to - 0.01 { side += 1 } }
+        sorted[side].push(item)
+        left = std.f64.min(left, item.x)
+        right = std.f64.max(right, item.right)
+        top = std.f64.min(top, item.top)
+    }
+    let prose = body && count <= 4
+    for list in sorted {
+        let from = 1.0e9
+        let to = 0.0
+        let total = 0.0
+        for item in list {
+            if item.kind != .Text { continue }
+            from = std.f64.min(from, item.x)
+            to = std.f64.max(to, item.right)
+            total += item.right - item.x
+        }
+        if list.len() < 4 || to - from < 90.0 || total < (to - from) * list.len().to_f64() * 0.6 { prose = false }
+    }
+    if prose {
+        for item in extra {
+            let side: u64 = 0
+            for gutter in gutters { if item.x >= gutter.to - 0.01 { side += 1 } }
+            sorted[side].push(item)
+        }
+        end_section(mut w, page, box, [])
+        let start = w.cursor
+        let lowest = start
+        for n in 0..count {
+            let from = if n == 0 { box.x } else { gutters[n - 1].to }
+            let to = if n + 1 < count { gutters[n].from } else { box.x + box.width }
+            if n > 0 { w.out.push_str(r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr><w:r><w:br w:type="column"/></w:r></w:p>"#) }
+            w.cursor = start
+            write_flow(mut w, page, sorted[n], core.Cell { x: from, y: top, width: to - from, height: box.height }, false)
+            if w.after_table { push_gap(mut w, 1.0) }
+            lowest = std.f64.max(lowest, w.cursor)
+        }
+        end_section(mut w, page, box, gutters)
+        w.cursor = lowest
+        return
+    }
+    let grid = Grid { x: [left], y: [], blocks: [] }
+    for gutter in gutters { grid.x.push(std.f64.max((gutter.from + gutter.to) / 2.0, gutter.to - 4.0)) }
+    grid.x.push(std.f64.max(right + 2.0, std.f64.min(box.x + box.width, right + 40.0)))
+    // Rows end where every column does.
+    let floor = -1.0
+    let pitch = 0.0
+    for item in items {
+        if grid.y.len() == 0 { grid.y.push(std.f64.max(w.cursor, item.top - 1.0)) } else if item.top > floor - (item.bottom - item.top) * 0.12 {
+            // A row that skips the first column carries on the one above it.
+            let first = item.x < gutters[0].to - 0.01
+            for other in row_of(items, item) { if other.x < gutters[0].to - 0.01 { first = true } }
+            if first || item.top - floor > pitch * 0.6 { grid.y.push(std.f64.max(grid.y[grid.y.len() - 1] + 1.0, (floor + item.top) / 2.0)) }
+        }
+        floor = std.f64.max(floor, item.bottom)
+        pitch = item.bottom - item.top
+    }
+    grid.y.push(std.f64.max(floor + 1.0, grid.y[grid.y.len() - 1] + 1.0))
+    let none = [NO_INK, NO_INK, NO_INK, NO_INK]
+    for j in 0..(grid.y.len() - 1) { for i in 0..count { grid.blocks.push(Block { left: i, top: j, right: i + 1, bottom: j + 1, sides: none }) } }
+    let everything = items.to_vec()
+    for item in extra { everything.push(item) }
+    write_table(mut w, page, grid, everything, box)
+}
+
+fn row_of(items: [Item], item: Item) -> Vec<Item> {
+    [other for other in items if overlap(item.top, item.bottom, other.top, other.bottom) > (item.bottom - item.top) * 0.5]
+}
+
+// Close the part of the document since the last call. `gutters` are the spaces between its columns.
+fn end_section(mut w: Writer, page: Page, box: core.Cell, gutters: [core.Edge]) {
+    w.out.push_str(r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>"#)
+    push_section(mut w, page, box, gutters)
+    w.out.push_str("</w:pPr>")
+    w.out.push_str("</w:p>")
+    w.after_table = false
+    w.cursor += 1.0
+}
+
+fn push_section(mut w: Writer, page: Page, box: core.Cell, gutters: [core.Edge]) {
+    let wide = if page.width > page.height { r#" w:orient="landscape""# } else { "" }
+    // A negative margin lets the text run a little way over the footer instead of onto a new page.
+    let foot = (page.height - box.y - box.height) * if w.footed { -1.0 } else { 1.0 }
+    let kind = if w.fresh { "nextPage" } else { "continuous" }
+    // A part without a footer would repeat the one before it.
+    w.out.push_str("<w:sectPr><w:footerReference w:type=\"default\" r:id=\"footer${if w.footed { w.footers.len() } else { 0u64 }}\"/><w:type w:val=\"$kind\"/><w:pgSz w:w=\"${twips(page.width)}\" w:h=\"${twips(page.height)}\"$wide/>")
+    w.out.push_str("<w:pgMar w:top=\"${twips(box.y)}\" w:right=\"${twips(page.width - box.x - box.width)}\" w:bottom=\"${twips(foot)}\" w:left=\"${twips(box.x)}\" w:header=\"0\" w:footer=\"${twips(w.foot)}\" w:gutter=\"0\"/>")
+    if gutters.len() > 0 {
+        w.out.push_str("<w:cols w:num=\"${gutters.len() + 1}\" w:equalWidth=\"0\">")
+        for n in 0..=gutters.len() {
+            let from = if n == 0 { box.x } else { gutters[n - 1].to }
+            let to = if n < gutters.len() { gutters[n].from } else { box.x + box.width }
+            let space = if n < gutters.len() { gutters[n].to - gutters[n].from } else { 0.0 }
+            w.out.push_str("<w:col w:w=\"${twips(to - from)}\" w:space=\"${twips(space)}\"/>")
+        }
+        w.out.push_str("</w:cols>")
+    }
+    w.out.push_str("</w:sectPr>")
+    w.fresh = false
+}
+
+fn write_page(mut w: Writer, page: Page, last: bool) {
+    let items: Vec<Item> = []
+    for i in 0..page.pieces.len() {
+        let piece = page.pieces[i]
+        // Half of a wide colon is empty.
+        let wide = std.bytes.eq(page.file.view(piece.letters[piece.letters.len() - 1].text), "：")
+        items.push(Item { kind: .Text, index: i, x: left_of(piece), right: piece.right - (if wide { piece.size * 0.5 } else { 0.0 }), top: piece.y - piece.size * 0.8, bottom: piece.y + piece.size * 0.2 })
+    }
+    for i in 0..page.rules.len() {
+        let rule = page.rules[i]
+        items.push(Item { kind: if page.rule_ink[i] == NO_INK { .Dots } else { .Rule }, index: i, x: rule.from, right: rule.to, top: rule.at - 6.0, bottom: rule.at + 1.0 })
+    }
+    for i in 0..page.grids.len() {
+        let area = grid_area(page.grids[i])
+        items.push(Item { kind: .Table, index: i, x: area.x, right: area.x + area.width, top: area.y, bottom: area.y + area.height })
+    }
+    let left = page.width
+    let right = 0.0
+    let top = page.height
+    let bottom = 0.0
+    for i in 0..page.pictures.len() {
+        let area = page.pictures[i]
+        items.push(Item { kind: .Picture, index: i, x: area.x, right: area.x + area.width, top: area.y, bottom: area.y + area.height })
+    }
+    items.sort_by { a, b => a.top.cmp(b.top) }
+    // Lines near the bottom edge, apart from the rest, are the footer.
+    let footer: Vec<Item> = []
+    let from = items.len()
+    let reach = 0.0
+    for i in 0..items.len() {
+        let item = items[i]
+        if i > 0 && item.top > page.height * 0.88 && item.top > reach + 3.0 && from == items.len() { from = i }
+        if item.kind == .Table || item.kind == .Picture || item.top <= reach + 3.0 && item.top <= page.height * 0.88 { from = items.len() }
+        reach = std.f64.max(reach, item.bottom)
+    }
+    if from < items.len() {
+        footer = items.slice(from, items.len())
+        items = items.slice(0, from)
+    }
+    for item in items {
+        left = std.f64.min(left, item.x)
+        right = std.f64.max(right, item.right)
+        top = std.f64.min(top, item.top)
+        bottom = std.f64.max(bottom, item.bottom)
+    }
+    for item in footer {
+        left = std.f64.min(left, item.x)
+        right = std.f64.max(right, item.right)
+    }
+    // Leave room at the foot, so a font that sets a little wider does not spill onto a new page.
+    left = std.f64.max(0.0, std.f64.min(left, page.width / 3.0))
+    right = std.f64.min(page.width, std.f64.max(right, page.width * 0.6))
+    top = std.f64.max(0.0, std.f64.min(top - 1.0, 72.0))
+    let foot = std.f64.min(std.f64.max((page.height - bottom) * 0.15, 4.0), 36.0)
+    let box = core.Cell { x: left, y: top, width: right - left, height: page.height - top - foot }
+    w.fresh = true
+    w.after_table = false
+    w.cursor = top
+    w.first_picture = w.pictures + 1
+    w.pictures += page.pictures.len()
+    w.footed = footer.len() > 0
+    w.foot = 0.0
+    if w.footed {
+        let main = std.mem.replace(mut w.out, std.bytes.Bytes.new())
+        w.cursor = footer[0].top
+        write_flow(mut w, page, footer, box, false)
+        w.footers.push(std.mem.replace(mut w.out, main))
+        w.foot = std.f64.max(0.0, page.height - w.cursor)
+        w.cursor = top
+    }
+    let before = std.mem.replace(mut w.out, std.bytes.Bytes.new())
+    if page.pictures.len() > 0 { w.cursor += 1.0 }
+    if items.len() > 0 { write_flow(mut w, page, items, box, true) }
+    let flow = std.mem.replace(mut w.out, before)
+    if page.pictures.len() > 0 {
+        let floating = std.mem.replace(mut w.floating, std.bytes.Bytes.new())
+        w.out.push_str("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/></w:pPr>")
+        w.out.push_bytes(floating)
+        w.out.push_str("</w:p>")
+    }
+    w.out.push_bytes(flow)
+    if last {
+        push_gap(mut w, 1.0)
+        push_section(mut w, page, box, [])
+    } else { end_section(mut w, page, box, []) }
+}
+
+struct Zip { out: std.bytes.Bytes, index: std.bytes.Bytes, count: u64 = 0, table: Vec<u32> = [] }
+
+fn Zip.add(mut zip: Zip, name: str, data: [u8], packed: bool) {
+    if zip.table.len() == 0 {
+        for i in 0u32..256 {
+            let value = i
+            for _ in 0..8 { value = if value & 1 == 1 { value >> 1 ^ 0xEDB88320 } else { value >> 1 } }
+            zip.table.push(value)
+        }
+    }
+    let sum: u32 = 0xFFFFFFFF
+    for byte in data { sum = zip.table[((sum ^ byte.to_u32()) & 255).to_u64()] ^ sum >> 8 }
+    sum = sum ^ 0xFFFFFFFF
+    let small: Vec<u8> = if packed { std.compress.deflate.deflate(data) } else { [] }
+    let size = if packed { small.len() } else { data.len() }
+    let at = zip.out.len()
+    let head = std.bytes.Bytes.new()
+    head.push_u16_le(20)
+    head.push_u16_le(0x800)         // Names are UTF-8.
+    head.push_u16_le(if packed { 8 } else { 0 })
+    head.push_u16_le(0)
+    head.push_u16_le(0x21)          // The first day a zip file can name. The real time is nobody's business.
+    head.push_u32_le(sum)
+    head.push_u32_le(size.to_u32())
+    head.push_u32_le(data.len().to_u32())
+    head.push_u16_le(name.len().to_u16())
+    head.push_u16_le(0)
+    zip.out.push_u32_le(0x04034B50)
+    zip.out.push_bytes(head)
+    zip.out.push_str(name)
+    if packed { zip.out.push_bytes(small) } else { zip.out.push_bytes(data) }
+    zip.index.push_u32_le(0x02014B50)
+    zip.index.push_u16_le(20)
+    zip.index.push_bytes(head)
+    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(0)
+    zip.index.push_u32_le(0)
+    zip.index.push_u32_le(at.to_u32())
+    zip.index.push_str(name)
+    zip.count += 1
+}
+
+fn Zip.finish(move zip: Zip) -> std.bytes.Bytes {
+    let at = zip.out.len()
+    zip.out.push_bytes(zip.index)
+    zip.out.push_u32_le(0x06054B50)
+    zip.out.push_u32_le(0)
+    zip.out.push_u16_le(zip.count.to_u16())
+    zip.out.push_u16_le(zip.count.to_u16())
+    zip.out.push_u32_le(zip.index.len().to_u32())
+    zip.out.push_u32_le(at.to_u32())
+    zip.out.push_u16_le(0)
+    zip.out
+}
+
+const XML: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+const OFFICE: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+const PACKAGE: str = "http://schemas.openxmlformats.org/package/2006"
+const MAIN: str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+fn write_document(pages: [Page], pictures: [u8], sizes: [u64]) -> std.bytes.Bytes {
+    let w = Writer { out: std.bytes.Bytes.new(), floating: std.bytes.Bytes.new() }
+    // The size most letters have, by half points.
+    let tally = Vec.filled(400, 0u64)
+    for page in pages { for piece in page.pieces { for letter in piece.letters { tally[std.f64.min(letter.size * 2.0, 399.0).to_u64()] += 1 } } }
+    let most: u64 = 22
+    for i in 0..tally.len() { if tally[i] > tally[most] { most = i } }
+    w.body = most.to_f64() / 2.0
+
+    w.out.push_str("$XML<w:document xmlns:w=\"$MAIN\" xmlns:r=\"$OFFICE\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><w:body>")
+    for i in 0..pages.len() { write_page(mut w, pages[i], i + 1 == pages.len()) }
+    w.out.push_str("</w:body></w:document>")
+
+    let zip = Zip { out: std.bytes.Bytes.new(), index: std.bytes.Bytes.new() }
+    let word = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    zip.add("_rels/.rels", "$XML<Relationships xmlns=\"$PACKAGE/relationships\"><Relationship Id=\"document\" Type=\"$OFFICE/officeDocument\" Target=\"word/document.xml\"/></Relationships>", true)
+    zip.add("word/document.xml", w.out, true)
+    zip.add("word/styles.xml", "$XML<w:styles xmlns:w=\"$MAIN\"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:eastAsia=\"Arial\" w:cs=\"Arial\"/><w:sz w:val=\"$most\"/><w:szCs w:val=\"$most\"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style></w:styles>", true)
+    zip.add("word/settings.xml", "$XML<w:settings xmlns:w=\"$MAIN\"><w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>", true)
+    let lists = ""
+    let numbers = ""
+    for i in 0..5u64 {
+        let mark = ["•", "○", "▪", "➢", "–"][i]
+        lists.push("<w:abstractNum w:abstractNumId=\"$i\"><w:multiLevelType w:val=\"hybridMultilevel\"/><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"$mark\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:lvl></w:abstractNum>")
+        numbers.push("<w:num w:numId=\"${i + 1}\"><w:abstractNumId w:val=\"$i\"/></w:num>")
+    }
+    zip.add("word/numbering.xml", "$XML<w:numbering xmlns:w=\"$MAIN\">$lists$numbers</w:numbering>", true)
+    let links = "<Relationship Id=\"styles\" Type=\"$OFFICE/styles\" Target=\"styles.xml\"/><Relationship Id=\"numbering\" Type=\"$OFFICE/numbering\" Target=\"numbering.xml\"/><Relationship Id=\"settings\" Type=\"$OFFICE/settings\" Target=\"settings.xml\"/>"
+    let kinds = ""
+    for i in 0..=w.footers.len() {
+        let part = std.bytes.Bytes.new()
+        part.push_str("$XML<w:ftr xmlns:w=\"$MAIN\" xmlns:r=\"$OFFICE\">")
+        if i == 0 { part.push_str("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/></w:pPr></w:p>") } else { part.push_bytes(w.footers[i - 1]) }
+        part.push_str("</w:ftr>")
+        zip.add("word/footer$i.xml", part, true)
+        links.push("<Relationship Id=\"footer$i\" Type=\"$OFFICE/footer\" Target=\"footer$i.xml\"/>")
+        kinds.push("<Override PartName=\"/word/footer$i.xml\" ContentType=\"$word.footer+xml\"/>")
+    }
+    zip.add("[Content_Types].xml", "$XML<Types xmlns=\"$PACKAGE/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"jpg\" ContentType=\"image/jpeg\"/><Override PartName=\"/word/document.xml\" ContentType=\"$word.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"$word.styles+xml\"/><Override PartName=\"/word/numbering.xml\" ContentType=\"$word.numbering+xml\"/><Override PartName=\"/word/settings.xml\" ContentType=\"$word.settings+xml\"/>$kinds</Types>", true)
+    let at: u64 = 0
+    for i in 0..sizes.len() {
+        let data = pictures[at..(at + sizes[i])]
+        at += sizes[i]
+        let ending = if data.len() > 0 && data[0] == 0x89 { "png" } else { "jpg" }
+        zip.add("word/media/picture${i + 1}.$ending", data, false)
+        links.push("<Relationship Id=\"picture${i + 1}\" Type=\"$OFFICE/image\" Target=\"media/picture${i + 1}.$ending\"/>")
+    }
+    zip.add("word/_rels/document.xml.rels", "$XML<Relationships xmlns=\"$PACKAGE/relationships\">$links</Relationships>", true)
+    zip.finish()
+}
+
+// What a one-page file needs drawn: a count, then where each picture is, four numbers each, then the page as a
+// file without the words that become text.
+@export("weaver_word_pictures")
+pub fn word_pictures(data: [u8], mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
+    count = 0
+    let page = try { read(core.pdf.parse(data)?)? } catch { core.pdf.TextProblem { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(page.pictures.len())
+    for area in page.pictures { for part in [area.x, area.y, area.width, area.height] { out.push_u64_le(part.to_bits()) } }
+    if page.pictures.len() == 0 { return .Some(core.pdf.give(out, mut count)) }
+    if !page.whole {
+        for i in 0..page.shows.len() {
+            if page.kept[i] { continue }
+            for at in page.shows[i].0..page.shows[i].1 { page.file.bytes[at] = ' ' }
+        }
+        // Word draws the lines of a table itself.
+        for line in page.lines {
+            for grid in page.grids {
+                let area = grid_area(grid)
+                if line.area.x < area.x - 3.0 || line.area.y < area.y - 3.0 || line.area.x + line.area.width > area.x + area.width + 3.0 || line.area.y + line.area.height > area.y + area.height + 3.0 { continue }
+                for at in line.start..line.end { page.file.bytes[at] = ' ' }
+                page.file.bytes[line.start] = 'n'
+            }
+        }
+        if page.file.get(page.file.head(page.file.page), "Contents") is .Ref(number) && page.file.index(number) is .Some(at) {
+            let none: Vec<core.pdf.Entry> = []
+            let head = page.file.dict(mut none)
+            page.file.objects[at] = core.pdf.Object { number, head, stream: .Some(page.content) }
+        }
+    }
+    out.push_bytes(page.file.data())
+    .Some(core.pdf.give(out, mut count))
+}
+
+// Make a Word document from one-page files laid end to end, and the pictures `word_pictures` asked for in the same
+// order. `whole` counts the pages kept as pictures.
+@export("weaver_word")
+pub fn word(data: [u8], sizes: [u64], pictures: [u8], picture_sizes: [u64], mut whole: u64, mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
+    whole = 0
+    count = 0
+    let pages: Vec<Page> = []
+    let at: u64 = 0
+    let wanted: u64 = 0
+    for size in sizes {
+        let page = try { read(core.pdf.parse(data[at..(at + size)])?)? } catch { core.pdf.TextProblem { .. } => return .None }
+        at += size
+        if page.whole { whole += 1 }
+        wanted += page.pictures.len()
+        pages.push(page)
+    }
+    if wanted != picture_sizes.len() { return .None }
+    .Some(core.pdf.give(write_document(pages, pictures, picture_sizes), mut count))
+}
+
+priv fn text_at(x: f64, right: f64, top: f64) -> Item { Item { kind: .Text, index: 0, x, right, top, bottom: top + 10.0 } }
+
+test "lines drawn in pieces are joined by color" {
+    let edges: Vec<core.Edge> = [core.Edge { at: 10.0, from: 50.0, to: 90.0 }, core.Edge { at: 10.2, from: 0.0, to: 50.0 }, core.Edge { at: 10.0, from: 90.0, to: 99.0 }, core.Edge { at: 30.0, from: 0.0, to: 50.0 }]
+    let inks: Vec<u32> = [0, 0, 255, 0]
+    join_lines(mut edges, mut inks)
+    assert edges.len() == 3 && edges[0].from == 0.0 && edges[0].to == 90.0 && inks[1] == 255 && edges[2].at == 30.0
+}
+
+test "a row holds what is level with it" {
+    let table = Item { kind: .Table, index: 0, x: 200.0, right: 300.0, top: 0.0, bottom: 100.0 }
+    // The last line is beside the table, but far below the first one.
+    assert row_from([text_at(0.0, 90.0, 0.0), table, text_at(0.0, 90.0, 60.0)], 0, 0.5).len() == 2
+    // A label level with the middle of two lines.
+    let label = [text_at(50.0, 90.0, 0.0), text_at(0.0, 20.0, 6.0), text_at(50.0, 90.0, 12.0)]
+    assert row_from(label, 0, 0.5).len() == 1 && row_from(label, 0, 0.25).len() == 3
+}
+
+test "text beside a tall box stays beside it" {
+    let table = Item { kind: .Table, index: 0, x: 200.0, right: 300.0, top: 0.0, bottom: 100.0 }
+    let items = [text_at(0.0, 90.0, 2.0), table, text_at(0.0, 90.0, 60.0), text_at(0.0, 90.0, 85.0), text_at(0.0, 300.0, 120.0)]
+    items.sort_by { a, b => a.top.cmp(b.top) }
+    let (end, gutters) = columns(items, 0)
+    assert end == 4 && gutters.len() == 1
+}
+
+test "files that are not PDFs make no document" {
+    provide { core.pdf.Heap } {
+        let whole: u64 = 0
+        let count: u64 = 0
+        let none: [u64] = []
+        assert word("not a pdf", [9], "", none, mut whole, mut count) is .None && word_pictures("", mut count) is .None
+    }
+}

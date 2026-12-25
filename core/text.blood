@@ -139,6 +139,88 @@ const MAC_ROMAN: [u16; 128] = [
     0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC, 0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7,
 ]
 
+// Names fonts give to letters that are not named after themselves.
+const LETTER_NAMES: [(str, str); 264] = [
+    ("ff", "ff"), ("ffi", "ffi"), ("ffl", "ffl"), ("fi", "fi"), ("fl", "fl"), ("Agrave", "À"), ("Aacute", "Á"),
+    ("Acircumflex", "Â"), ("Atilde", "Ã"), ("Adieresis", "Ä"), ("Aring", "Å"), ("Ccedilla", "Ç"), ("Egrave", "È"),
+    ("Eacute", "É"), ("Ecircumflex", "Ê"), ("Edieresis", "Ë"), ("Igrave", "Ì"), ("Iacute", "Í"), ("Icircumflex", "Î"),
+    ("Idieresis", "Ï"), ("Ntilde", "Ñ"), ("Ograve", "Ò"), ("Oacute", "Ó"), ("Ocircumflex", "Ô"), ("Otilde", "Õ"),
+    ("Odieresis", "Ö"), ("Ugrave", "Ù"), ("Uacute", "Ú"), ("Ucircumflex", "Û"), ("Udieresis", "Ü"), ("Yacute", "Ý"),
+    ("agrave", "à"), ("aacute", "á"), ("acircumflex", "â"), ("atilde", "ã"), ("adieresis", "ä"), ("aring", "å"),
+    ("ccedilla", "ç"), ("egrave", "è"), ("eacute", "é"), ("ecircumflex", "ê"), ("edieresis", "ë"), ("igrave", "ì"),
+    ("iacute", "í"), ("icircumflex", "î"), ("idieresis", "ï"), ("ntilde", "ñ"), ("ograve", "ò"), ("oacute", "ó"),
+    ("ocircumflex", "ô"), ("otilde", "õ"), ("odieresis", "ö"), ("ugrave", "ù"), ("uacute", "ú"), ("ucircumflex", "û"),
+    ("udieresis", "ü"), ("yacute", "ý"), ("ydieresis", "ÿ"), ("Amacron", "Ā"), ("amacron", "ā"), ("Abreve", "Ă"),
+    ("abreve", "ă"), ("Aogonek", "Ą"), ("aogonek", "ą"), ("Cacute", "Ć"), ("cacute", "ć"), ("Ccircumflex", "Ĉ"),
+    ("ccircumflex", "ĉ"), ("Cdotaccent", "Ċ"), ("cdotaccent", "ċ"), ("Ccaron", "Č"), ("ccaron", "č"), ("Dcaron", "Ď"),
+    ("dcaron", "ď"), ("Emacron", "Ē"), ("emacron", "ē"), ("Ebreve", "Ĕ"), ("ebreve", "ĕ"), ("Edotaccent", "Ė"),
+    ("edotaccent", "ė"), ("Eogonek", "Ę"), ("eogonek", "ę"), ("Ecaron", "Ě"), ("ecaron", "ě"), ("Gcircumflex", "Ĝ"),
+    ("gcircumflex", "ĝ"), ("Gbreve", "Ğ"), ("gbreve", "ğ"), ("Gdotaccent", "Ġ"), ("gdotaccent", "ġ"), ("Gcedilla", "Ģ"),
+    ("gcedilla", "ģ"), ("Hcircumflex", "Ĥ"), ("hcircumflex", "ĥ"), ("Itilde", "Ĩ"), ("itilde", "ĩ"), ("Imacron", "Ī"),
+    ("imacron", "ī"), ("Ibreve", "Ĭ"), ("ibreve", "ĭ"), ("Iogonek", "Į"), ("iogonek", "į"), ("Idotaccent", "İ"),
+    ("Jcircumflex", "Ĵ"), ("jcircumflex", "ĵ"), ("Kcedilla", "Ķ"), ("kcedilla", "ķ"), ("Lacute", "Ĺ"), ("lacute", "ĺ"),
+    ("Lcedilla", "Ļ"), ("lcedilla", "ļ"), ("Lcaron", "Ľ"), ("lcaron", "ľ"), ("Nacute", "Ń"), ("nacute", "ń"),
+    ("Ncedilla", "Ņ"), ("ncedilla", "ņ"), ("Ncaron", "Ň"), ("ncaron", "ň"), ("Omacron", "Ō"), ("omacron", "ō"),
+    ("Obreve", "Ŏ"), ("obreve", "ŏ"), ("Ohungarumlaut", "Ő"), ("ohungarumlaut", "ő"), ("Racute", "Ŕ"), ("racute", "ŕ"),
+    ("Rcedilla", "Ŗ"), ("rcedilla", "ŗ"), ("Rcaron", "Ř"), ("rcaron", "ř"), ("Sacute", "Ś"), ("sacute", "ś"),
+    ("Scircumflex", "Ŝ"), ("scircumflex", "ŝ"), ("Scedilla", "Ş"), ("scedilla", "ş"), ("Scaron", "Š"), ("scaron", "š"),
+    ("Tcedilla", "Ţ"), ("tcedilla", "ţ"), ("Tcaron", "Ť"), ("tcaron", "ť"), ("Utilde", "Ũ"), ("utilde", "ũ"),
+    ("Umacron", "Ū"), ("umacron", "ū"), ("Ubreve", "Ŭ"), ("ubreve", "ŭ"), ("Uring", "Ů"), ("uring", "ů"),
+    ("Uhungarumlaut", "Ű"), ("uhungarumlaut", "ű"), ("Uogonek", "Ų"), ("uogonek", "ų"), ("Wcircumflex", "Ŵ"),
+    ("wcircumflex", "ŵ"), ("Ycircumflex", "Ŷ"), ("ycircumflex", "ŷ"), ("Ydieresis", "Ÿ"), ("Zacute", "Ź"),
+    ("zacute", "ź"), ("Zdotaccent", "Ż"), ("zdotaccent", "ż"), ("Zcaron", "Ž"), ("zcaron", "ž"), ("space", " "),
+    ("exclam", "!"), ("quotedbl", "\""), ("numbersign", "#"), ("dollar", "$$"), ("percent", "%"), ("ampersand", "&"),
+    ("quotesingle", "'"), ("parenleft", "("), ("parenright", ")"), ("asterisk", "*"), ("plus", "+"), ("comma", ","),
+    ("hyphen", "-"), ("minus", "−"), ("period", "."), ("slash", "/"), ("zero", "0"), ("one", "1"), ("two", "2"),
+    ("three", "3"), ("four", "4"), ("five", "5"), ("six", "6"), ("seven", "7"), ("eight", "8"), ("nine", "9"),
+    ("colon", ":"), ("semicolon", ";"), ("less", "<"), ("equal", "="), ("greater", ">"), ("question", "?"), ("at", "@"),
+    ("bracketleft", "["), ("backslash", "\\"), ("bracketright", "]"), ("asciicircum", "^"), ("underscore", "_"),
+    ("grave", "`"), ("braceleft", "{"), ("bar", "|"), ("braceright", "}"), ("asciitilde", "~"), ("bullet", "•"),
+    ("endash", "–"), ("emdash", "—"), ("quoteright", "’"), ("quoteleft", "‘"), ("quotedblleft", "“"),
+    ("quotedblright", "”"), ("quotesinglbase", "‚"), ("quotedblbase", "„"), ("guillemotleft", "«"),
+    ("guillemotright", "»"), ("guilsinglleft", "‹"), ("guilsinglright", "›"), ("ellipsis", "…"), ("copyright", "©"),
+    ("registered", "®"), ("trademark", "™"), ("degree", "°"), ("plusminus", "±"), ("multiply", "×"), ("divide", "÷"),
+    ("onehalf", "½"), ("onequarter", "¼"), ("threequarters", "¾"), ("section", "§"), ("paragraph", "¶"),
+    ("periodcentered", "·"), ("dagger", "†"), ("daggerdbl", "‡"), ("cent", "¢"), ("sterling", "£"), ("yen", "¥"),
+    ("Euro", "€"), ("exclamdown", "¡"), ("questiondown", "¿"), ("mu", "µ"), ("ordfeminine", "ª"), ("ordmasculine", "º"),
+    ("dotlessi", "ı"), ("germandbls", "ß"), ("AE", "Æ"), ("ae", "æ"), ("OE", "Œ"), ("oe", "œ"), ("Oslash", "Ø"),
+    ("oslash", "ø"), ("Eth", "Ð"), ("eth", "ð"), ("Thorn", "Þ"), ("thorn", "þ"), ("Lslash", "Ł"), ("lslash", "ł"),
+    ("Dcroat", "Đ"), ("dcroat", "đ"),
+]
+
+// The text a letter's name in a font stands for, or nothing when it does not say. Names can be made of others, as
+// in f_f_i, and end with a variant, as in a.sc.
+fn letter_of(name: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(name)
+    let result = ""
+    for part in text.split(".")[0].split("_") {
+        let found = ""
+        if std.text.grapheme_count(part) == 1 { found.push(part) }
+        for pair in LETTER_NAMES { if part == pair.0 { found = "${pair.1}" } }
+        // uni0041, or u and four to six digits.
+        let digits = if part.starts_with("uni") && part.len() == 7 { part.replace("uni", "") } else if part.starts_with("u") && part.len() >= 5 && part.len() <= 7 { part.replace("u", "") } else { "" }
+        let value: u32 = 0
+        let good = !digits.is_empty()
+        for c in digits.chars() {
+            if c >= '0' && c <= '9' { value = value * 16 + (c - '0') } else if c >= 'A' && c <= 'F' { value = value * 16 + (c - 'A') + 10 } else { good = false }
+        }
+        if good && value >= 32 && !(value >= 0xD800 && value < 0xE000) && found.is_empty() {
+            let letter = std.bytes.Bytes.new()
+            if letter.push_scalar(value) > 0 { found = std.text.from_utf8_lossy(letter) }
+        }
+        if found.is_empty() { return "" }
+        result.push(found)
+    }
+    result
+}
+
+test "letters are known by the names fonts give them" {
+    assert letter_of("a") == "a" && letter_of("one") == "1" && letter_of("eacute") == "é" && letter_of("Scaron") == "Š"
+    assert letter_of("f_f_i") == "ffi" && letter_of("fl") == "fl" && letter_of("a.sc") == "a" && letter_of("dollar") == "$$"
+    assert letter_of("uni00E9") == "é" && letter_of("u20AC") == "€" && letter_of("uniD800") == ""
+    assert letter_of("g23") == "" && letter_of(".notdef") == "" && letter_of("") == ""
+}
+
 fn read_font(mut file: core.pdf.File, key: core.pdf.Span, node: core.pdf.Node, mut spent: u64) -> Font fails { core.pdf.TextProblem } {
     let empty = core.pdf.Span { start: 0, len: 0 }
     let font = Font { key, name: empty }
@@ -198,13 +280,13 @@ fn read_font(mut file: core.pdf.File, key: core.pdf.Span, node: core.pdf.Node, m
         }
         // Named exceptions are only trusted when a Unicode map below explains them.
         let code: i64 = 0
-        for item in file.list(file.get(encoding, "Differences")) {
+        for item in file.list(file.get(encoding, "Differences")).to_vec() {
             if item is .Number(value) {
                 code = std.f64.max(-1.0e9, std.f64.min(1.0e9, value)).to_i64()
                 continue
             }
             let name = empty
-            if item is .Name(span) && std.text.grapheme_count(std.text.from_utf8_lossy(file.view(span))) == 1 { name = span }
+            if item is .Name(span) { name = file.text(letter_of(file.view(span).to_vec())) }
             if code >= 0 { font.set_text(code.to_u64(), name) }
             code += 1
         }
@@ -297,6 +379,10 @@ fn Matrix.then(m: Matrix, n: Matrix) -> Matrix {
 @derive(Copy)
 struct Glyph { show: u64, code: u64, text: core.pdf.Span, x: f64, width: f64, at: Point }
 
+// Level and upright lines painted by the operator at `start..end` of the file's bytes.
+@derive(Copy)
+pub struct Line { start: u64, end: u64, area: core.Cell }
+
 // Text drawn by one operator, which is at `start..end` of the file's bytes.
 struct Show {
     start: u64, end: u64
@@ -305,6 +391,8 @@ struct Show {
     length: f64
     space: Option<core.pdf.Span>, fill: core.pdf.Span
     hidden: bool, alternate: bool
+    bold: bool, ink: u32
+    nested: bool         // Drawn by a reusable graphic, so `start..end` is not in the page's own content.
     blank: bool          // Marked as a blank for screen readers. New letters must leave that mark.
     glyphs: u64, count: u64
 }
@@ -314,7 +402,18 @@ struct State {
     font: u64, size: f64, spacing: f64, word_spacing: f64, stretch: f64, rise: f64, mode: f64
     colors: core.pdf.Span
     space: Option<core.pdf.Span>, fill: core.pdf.Span
+    leading: f64 = 0.0
+    ink: u32 = 0, pen: u32 = 0                          // Colors for filling and for lines.
+    clear: bool = false
+    inverse: bool = false, inverse_pen: bool = false    // One number that counts ink, not light.
 }
+
+// Colors are 0xRRGGBB. This one stands for no color, or a pattern.
+const NO_INK: u32 = 0xFFFFFFFF
+
+// An area painted in one color before the operator numbered `before` drew its text.
+@derive(Copy)
+struct Fill { area: core.Cell, ink: u32, before: u64, clear: bool }
 
 struct Scan {
     fonts: Vec<Font> = []
@@ -322,6 +421,14 @@ struct Scan {
     glyphs: Vec<Glyph> = []
     level: Vec<core.Edge> = []          // Lines the page draws, for placing text on forms without real fields.
     upright: Vec<core.Edge> = []
+    level_ink: Vec<u32> = []            // The color of each line. Sides of a filled area have none.
+    upright_ink: Vec<u32> = []
+    ink: u32 = NO_INK
+    clear: bool = false                 // What is painted now lets the page show through.
+    fills: Vec<Fill> = []
+    pictures: Vec<core.Cell> = []
+    lines: Vec<Line> = []               // Straight lines in the page's own content.
+    art: Vec<core.Cell> = []            // Shapes with curves or slanted lines.
     content: core.pdf.Span
     resources: core.pdf.Node
 }
@@ -329,12 +436,14 @@ struct Scan {
 fn Scan.add_line(mut scan: Scan, move a: Point, move b: Point) {
     if (a.y - b.y).abs() < 0.5 {
         scan.level.push(core.Edge { at: (a.y + b.y) / 2.0, from: std.f64.min(a.x, b.x), to: std.f64.max(a.x, b.x) })
+        scan.level_ink.push(scan.ink)
     } else if (a.x - b.x).abs() < 0.5 {
         scan.upright.push(core.Edge { at: (a.x + b.x) / 2.0, from: std.f64.min(a.y, b.y), to: std.f64.max(a.y, b.y) })
+        scan.upright_ink.push(scan.ink)
     }
 }
 
-fn Scan.add_box(mut scan: Scan, points: [Point]) {
+fn frame_of(points: [Point]) -> core.Cell {
     let x = points[0].x
     let y = points[0].y
     let right = x
@@ -345,6 +454,18 @@ fn Scan.add_box(mut scan: Scan, points: [Point]) {
         right = std.f64.max(right, p.x)
         top = std.f64.max(top, p.y)
     }
+    core.Cell { x, y, width: right - x, height: top - y }
+}
+
+// `stroke` and `fill` are the colors it is painted in.
+fn Scan.add_box(mut scan: Scan, points: [Point], stroke: u32, fill: u32) {
+    let frame = frame_of(points)
+    let x = frame.x
+    let y = frame.y
+    let right = x + frame.width
+    let top = y + frame.height
+    scan.ink = if stroke == NO_INK && (top - y < 3.0 || right - x < 3.0) { fill } else { stroke }
+    if fill != NO_INK && top - y >= 3.0 && right - x >= 3.0 { scan.fills.push(Fill { area: frame, ink: fill, before: scan.shows.len(), clear: scan.clear }) }
     // A thin filled rectangle is how many apps draw a rule.
     if top - y < 3.0 {
         let middle = y + (top - y) / 2.0
@@ -360,21 +481,47 @@ fn Scan.add_box(mut scan: Scan, points: [Point]) {
     }
 }
 
+// One number is light, three are red, green and blue, and four are printing inks.
+fn mix(numbers: [f64], inverse: bool) -> u32 {
+    let parts: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 {
+        parts[i] = match numbers.len() {
+            1 => if inverse { 1.0 - numbers[0] } else { numbers[0] },
+            3 => numbers[i],
+            4 => (1.0 - numbers[i]) * (1.0 - numbers[3]),
+            _ => return NO_INK,
+        }
+    }
+    let ink: u32 = 0
+    for part in parts { ink = ink * 256 + std.f64.round(std.f64.max(0.0, std.f64.min(1.0, part)) * 255.0).to_u32() }
+    ink
+}
+
 fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
     let page = file.head(file.page)
     let content = file.decoded(file.get(page, "Contents"))?
     let resources = file.resolve(file.get(page, "Resources"))
     let scan = Scan { content, resources }
-    // Ranges can repeat and fonts can be listed many times, so a small file could ask for endless work.
     let spent: u64 = 0
+    let nothing = core.pdf.Span { start: 0, len: 0 }
+    let state = State { matrix: IDENTITY, font: 0, size: 0.0, spacing: 0.0, word_spacing: 0.0, stretch: 1.0,
+        rise: 0.0, mode: 0.0, colors: nothing, space: .None, fill: file.text("0 g") }
+    read_content(mut file, mut scan, content, resources, move state, false, 0, mut spent)?
+    scan
+}
+
+// With `deep`, also read what the page's reusable graphics draw, to copy it somewhere else.
+fn read_content(mut file: core.pdf.File, mut scan: Scan, content: core.pdf.Span, resources: core.pdf.Node, move state: State,
+                deep: bool, depth: u64, mut spent: u64) fails { core.pdf.TextProblem } {
+    // Ranges can repeat and fonts can be listed many times, so a small file could ask for endless work.
+    let first_font = scan.fonts.len()
     for pair in file.pairs(file.resolve(file.get(resources, "Font"))).to_vec() {
         scan.fonts.push(read_font(mut file, pair.key, pair.value, mut spent)?)
     }
+    let last_font = scan.fonts.len()
     let properties = file.resolve(file.get(resources, "Properties"))
-
     let nothing = core.pdf.Span { start: 0, len: 0 }
-    let state = State { matrix: IDENTITY, font: scan.fonts.len(), size: 0.0, spacing: 0.0, word_spacing: 0.0, stretch: 1.0,
-        rise: 0.0, mode: 0.0, colors: nothing, space: .None, fill: file.text("0 g") }
+    if depth == 0 { state.font = last_font }
     let saved: Vec<State> = []
     let line = IDENTITY
     let pen = IDENTITY
@@ -386,6 +533,8 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
     let path: Vec<Point> = []
     let runs: Vec<u64> = []             // Where each run of straight lines starts in `path`.
     let boxes: Vec<Point> = []          // Four corners each.
+    let shape: Vec<Point> = []          // Every point of a path, with the ones that steer its curves.
+    let curved = false
     let lexer = core.pdf.Lexer { at: content.start, end: content.start + content.len }
     file.skip_blanks(mut lexer)
     let start = lexer.at
@@ -424,10 +573,14 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
             },
             // Curves break the run of straight lines.
             "c" => if count == 6 {
+                curved = true
+                for i in 0..3u64 { shape.push(state.matrix.apply(numbers[i * 2], numbers[i * 2 + 1])) }
                 runs.push(path.len())
                 path.push(state.matrix.apply(numbers[4], numbers[5]))
             },
             "v" | "y" => if count == 4 {
+                curved = true
+                for i in 0..2u64 { shape.push(state.matrix.apply(numbers[i * 2], numbers[i * 2 + 1])) }
                 runs.push(path.len())
                 path.push(state.matrix.apply(numbers[2], numbers[3]))
             },
@@ -441,6 +594,9 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
             },
             "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" => {
                 if word != "n" {
+                    scan.clear = state.clear
+                    let fill = if word == "S" || word == "s" { NO_INK } else { state.ink }
+                    let stroke = if word == "f" || word == "F" || word == "f*" { NO_INK } else { state.pen }
                     for i in 0..runs.len() {
                         let run = path.view_of()[runs[i]..(if i + 1 < runs.len() { runs[i + 1] } else { path.len() })]
                         let low = run[0]
@@ -450,12 +606,30 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
                             high = Point { x: std.f64.max(high.x, p.x), y: std.f64.max(high.y, p.y) }
                         }
                         // A filled sliver is a rule too, so look at its outline as one box.
-                        if run.len() > 3 && (high.x - low.x < 3.0 || high.y - low.y < 3.0) { scan.add_box(run) } else {
-                            for k in 1..run.len() { scan.add_line(run[k - 1], run[k]) }
+                        if run.len() > 3 && (high.x - low.x < 3.0 || high.y - low.y < 3.0) { scan.add_box(run, stroke, fill) } else {
+                            // The outline of a curved shape is drawn as a whole.
+                            scan.ink = if curved { NO_INK } else { stroke }
+                            for k in 1..run.len() {
+                                scan.add_line(run[k - 1], run[k])
+                                if (run[k - 1].x - run[k].x).abs() > 1.0 && (run[k - 1].y - run[k].y).abs() > 1.0 { curved = true }
+                            }
+                            if run.len() == 5 && !curved && fill != NO_INK { scan.fills.push(Fill { area: frame_of(run), ink: fill, before: scan.shows.len(), clear: scan.clear }) }
                         }
                     }
-                    for i in 0..(boxes.len() / 4) { scan.add_box(boxes.view_of()[(i * 4)..(i * 4 + 4)]) }
+                    for i in 0..(boxes.len() / 4) { scan.add_box(boxes.view_of()[(i * 4)..(i * 4 + 4)], stroke, fill) }
+                    if !curved && depth == 0 && path.len() > 0 && boxes.len() == 0 {
+                        let area = frame_of(path)
+                        let long = std.f64.max(area.width, area.height)
+                        // A thin filled box is a line too. Short ones can be the bars of a barcode.
+                        if if fill == NO_INK { long > 12.0 } else { long > 60.0 && std.f64.min(area.width, area.height) < 3.0 } { scan.lines.push(Line { start, end: lexer.at, area }) }
+                    }
+                    if curved && path.len() > 0 {
+                        for p in path { shape.push(p) }
+                        scan.art.push(frame_of(shape))
+                    }
                 }
+                shape.clear()
+                curved = false
                 path.clear()
                 runs.clear()
                 boxes.clear()
@@ -472,13 +646,27 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
                 line = Matrix { x: numbers[0], y: numbers[1], ..IDENTITY }.then(line)
                 pen = line
             },
+            "TL" => state.leading = last,
+            "TD" | "T*" if deep => {
+                let x = if word == "TD" && count == 2 { numbers[0] } else { 0.0 }
+                let y = if word == "TD" && count == 2 { numbers[1] } else { -state.leading }
+                if word == "TD" { state.leading = -y }
+                line = Matrix { x, y, ..IDENTITY }.then(line)
+                pen = line
+            },
             "TD" | "T*" | "'" | "\"" => fail core.pdf.TextProblem { reason: "This page positions text in a way Weaver cannot edit." },
             "Tf" => {
                 let name = nothing
                 if operands.len() > 0 && operands[0] is .Name(first) { name = first }
-                state.font = 0
-                while state.font < scan.fonts.len() && !std.bytes.eq(file.view(scan.fonts[state.font].key), file.view(name)) { state.font += 1 }
+                state.font = first_font
+                while state.font < last_font && !std.bytes.eq(file.view(scan.fonts[state.font].key), file.view(name)) { state.font += 1 }
                 state.size = last
+            },
+            "gs" => if operands.len() > 0 && operands[0] is .Name(name) {
+                let look = file.resolve(file.get(file.resolve(file.get(resources, "ExtGState")), file.view(name)))
+                let blend = file.get(look, "BM")
+                if file.get(look, "ca") is .Number(value) { state.clear = value < 0.95 }
+                if !(blend is .None) { state.clear = !file.is_name(blend, "Normal") }
             },
             "Tc" => state.spacing = last,
             "Tw" => state.word_spacing = last,
@@ -489,14 +677,45 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
                 state.colors = raw
                 state.space = .None
                 state.fill = raw
+                state.ink = 0
+                state.inverse = operands.len() > 0 && counts_ink(file, resources, operands[0])
+            },
+            "CS" => {
+                state.pen = 0
+                state.inverse_pen = operands.len() > 0 && counts_ink(file, resources, operands[0])
             },
             "sc" | "scn" => {
                 state.space = .Some(state.colors)
                 state.fill = raw
+                state.ink = mix(numbers, state.inverse)
             },
+            "SC" | "SCN" => state.pen = mix(numbers, state.inverse_pen),
+            "G" | "RG" | "K" => state.pen = mix(numbers, false),
             "g" | "rg" | "k" => {
                 state.space = .None
                 state.fill = raw
+                state.ink = mix(numbers, false)
+            },
+            "Do" => if deep && operands.len() > 0 && operands[0] is .Name(name) {
+                let entry = file.get(file.resolve(file.get(resources, "XObject")), file.view(name))
+                let head = file.resolve(entry)
+                if file.is_name(file.get(head, "Subtype"), "Image") {
+                    scan.pictures.push(frame_of([state.matrix.apply(0.0, 0.0), state.matrix.apply(1.0, 0.0),
+                        state.matrix.apply(1.0, 1.0), state.matrix.apply(0.0, 1.0)]))
+                } else if file.is_name(file.get(head, "Subtype"), "Form") && depth < 8 {
+                    let inner = state.clone()
+                    let place = file.list(file.resolve(file.get(head, "Matrix")))
+                    if place.len() == 6 {
+                        inner.matrix = Matrix { a: number(place[0], 1.0), b: number(place[1], 0.0), c: number(place[2], 0.0),
+                            d: number(place[3], 1.0), x: number(place[4], 0.0), y: number(place[5], 0.0) }.then(state.matrix)
+                    }
+                    let own = file.resolve(file.get(head, "Resources"))
+                    let drawing = file.decoded(entry)?
+                    // Graphics can draw each other, so a small file could ask for endless work.
+                    spent += drawing.len + 1000
+                    if spent > MAX_CODES * 4 { fail core.pdf.TextProblem { reason: STRUCTURE } }
+                    read_content(mut file, mut scan, drawing, if own is .None { resources } else { own }, move inner, deep, depth + 1, mut spent)?
+                }
             },
             "BMC" => {
                 blank = false
@@ -526,8 +745,12 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
                 while at + 2 < bytes.len() && !(bytes[at] <= 32 && bytes[at + 1] == 'E' && bytes[at + 2] == 'I'
                     && (at + 3 >= bytes.len() || bytes[at + 3] <= 32)) { at += 1 }
                 lexer.at = at
+                if deep {
+                    scan.pictures.push(frame_of([state.matrix.apply(0.0, 0.0), state.matrix.apply(1.0, 0.0),
+                        state.matrix.apply(1.0, 1.0), state.matrix.apply(0.0, 1.0)]))
+                }
             },
-            "Tj" | "TJ" => if state.font < scan.fonts.len() {
+            "Tj" | "TJ" => if state.font < last_font {
                 let font = scan.fonts[state.font]
                 let x = 0.0
                 let placed = pen.then(state.matrix)
@@ -554,7 +777,8 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
                     start, end: lexer.at, font: state.font, size: state.size, spacing: state.spacing,
                     word_spacing: state.word_spacing, stretch: state.stretch,
                     matrix: placed, scale: std.f64.hypot(placed.a, placed.b), length: x, space: state.space, fill: state.fill,
-                    hidden: state.mode >= 3.0, alternate: inside > 0, blank, glyphs: first, count: scan.glyphs.len() - first,
+                    hidden: state.mode >= 3.0, bold: state.mode == 2.0, ink: state.ink, nested: depth > 0,
+                    alternate: inside > 0, blank, glyphs: first, count: scan.glyphs.len() - first,
                 })
                 pen = Matrix { x, ..IDENTITY }.then(pen)
             },
@@ -565,6 +789,7 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
         file.skip_blanks(mut lexer)
         start = lexer.at
     }
+    if deep { return }
 
     // Some forms type their checkboxes. The box sits in the middle of its letter, on the baseline.
     for glyph in scan.glyphs {
@@ -574,7 +799,7 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
         let side = std.f64.min(glyph.width, show.size * 0.75)
         let left = glyph.x + (glyph.width - side) / 2.0
         scan.add_box([show.matrix.apply(left, 0.0), show.matrix.apply(left + side, 0.0),
-            show.matrix.apply(left + side, side), show.matrix.apply(left, side)])
+            show.matrix.apply(left + side, side), show.matrix.apply(left, side)], NO_INK, NO_INK)
     }
 
     // Rows of underscores or dots are blanks to write on.
@@ -600,7 +825,13 @@ fn read_page(mut file: core.pdf.File) -> Scan fails { core.pdf.TextProblem } {
         from = i
         length = if leader { 1 } else { 0 }
     }
-    scan
+}
+
+// Spot colors give an amount of ink, so 1 is dark.
+fn counts_ink(file: core.pdf.File, resources: core.pdf.Node, name: core.pdf.Node) -> bool {
+    let .Name(span) = name else { return false }
+    let list = file.list(file.resolve(file.get(file.resolve(file.get(resources, "ColorSpace")), file.view(span))))
+    list.len() > 0 && (file.is_name(list[0], "Separation") || file.is_name(list[0], "DeviceN"))
 }
 
 // The lines on a one-page file as pairs of ends, three numbers each: `level` horizontal ones, then upright ones.

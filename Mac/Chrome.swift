@@ -194,6 +194,7 @@ enum Tab: Int, CaseIterable {
                             #selector(Reader.highlight), #selector(Reader.note), #selector(Reader.penTool),
                             #selector(Reader.sign), nil,
                             #selector(Reader.combine), #selector(Reader.addImage), #selector(Reader.compressCopy),
+                            #selector(Reader.exportWord),
                             #selector(Reader.printPages)]
         case .comment: return [#selector(Reader.selectTool), nil, #selector(Reader.highlight), #selector(Reader.underline),
                                #selector(Reader.strikeout), #selector(Reader.note), #selector(Reader.penTool),
@@ -319,6 +320,7 @@ extension Reader {
         tool("Add PDFs", "doc.on.doc.fill", #selector(combine), "Append PDFs to this one (⇧⌘O)")
         tool("Image", "photo", #selector(addImage), "Add an image to this page. You can also paste or drop one.")
         tool("Compress", "arrow.down.right.and.arrow.up.left", #selector(compressCopy), "Export a smaller copy, or one under a size you choose")
+        tool("Word", "doc.richtext", #selector(exportWord), "Export a Word copy you can edit")
         tool("Print", "printer", #selector(printPages), "Print with your changes (⌘P)")
         tool("Read Scans", "text.viewfinder", #selector(recognize), "Make scanned pages searchable. Pages stay on this Mac.")
         tool("Redact", "rectangle.fill", #selector(redact), "Black out something and remove it from the exported copy for good")

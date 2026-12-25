@@ -4,7 +4,7 @@
 
 <h1 align="center">Weaver PDF</h1>
 
-Weaver is a native, offline PDF editor for Apple Silicon Macs. Fill and sign forms, edit text, add images, redact, rearrange pages and export a new PDF. Your originals stay untouched.
+Weaver is a native, offline PDF editor for Apple Silicon Macs. Fill and sign forms, edit text, add images, redact, rearrange pages and export a new PDF or a Word document. Your originals stay untouched.
 
 ## Download
 
@@ -89,6 +89,8 @@ These are pictures of a signature. Weaver does not sign with a digital certifica
 
 Choose **Compress** for a smaller copy. Pick Balanced, or a limit such as Under 5 MB, or type your own such as 3 MB or 500 KB. With a limit, Weaver keeps the best of four image qualities that fits, and tells you the smallest readable size if none does. The save panel shows the sizes and a close view of the page before and after, so you can check small print first. You can cancel while it works. Weaver declines a compressed copy that would be larger or unchanged. Extraction, splitting and compression leave the working document's unsaved state intact.
 
+Choose **Word** to export a `.docx` copy you can edit. Paragraphs, columns, tables, lists, tick boxes, blanks to write on and footers become the real thing in Word, and each PDF page starts a new page. Drawings, sideways text and words in a font that does not say what its letters are become pictures. The layout is rebuilt from what the page looks like, so check it against the PDF. Fonts you do not have are replaced, form fields become plain text, and links lose their address. A scan becomes a picture unless you use Read Scans first.
+
 ## Local automation
 
 Use explicit new output paths. Page numbers start at 1. Extraction follows document order. Rotate turns the requested pages clockwise by 90 degrees. Split starts a new file at each listed page, so the example writes `part-1.pdf` and `part-2.pdf`.
@@ -101,6 +103,7 @@ weaver=.build/Weaver.app/Contents/MacOS/Weaver
 "$weaver" --cli rotate --output rotated.pdf --pages 1 subset.pdf
 "$weaver" --cli compress --output small.pdf combined.pdf
 "$weaver" --cli images --output photos.pdf a.jpg b.png
+"$weaver" --cli word --output combined.docx combined.pdf
 ```
 
 `"$weaver" --mcp /absolute/path/to/folder` runs an opt-in stdio server with a single tool, `weaver_pdf`. Use a dedicated folder containing only files you want the client to access. Pass plain filenames. Subdirectories, symlinks and existing output files are refused. No server is registered or started by the GUI.
@@ -137,6 +140,7 @@ Weaver's logic is written in [Blood](https://github.com/anomalyco/blood) and bui
 |---|---|
 | `core/pdf.blood` | Reads, changes and writes PDF files |
 | `core/text.blood` | Edits page text, and finds the lines and boxes a page draws |
+| `core/word.blood` | Finds paragraphs, columns and tables on a page and writes Word files |
 | `core/forms.blood` | Writes filled form fields and checks required ones |
 | `core/rules.blood`, `core/geometry.blood` | Snap text and ticks to lines and boxes, resize, zoom and fit |
 | `core/lib.blood` | Page order, rotation, extraction and ink |

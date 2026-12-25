@@ -25,7 +25,7 @@ private func parse(_ arguments: [String]) throws -> Operation? {
 }
 
 struct Operation: Decodable {
-    enum Kind: String, Decodable { case combine, extract, split, rotate, compress, images }
+    enum Kind: String, Decodable { case combine, extract, split, rotate, compress, images, word }
     let operation: Kind
     let inputs: [String]
     let output: String
@@ -67,8 +67,17 @@ struct Operation: Decodable {
         if code == 1 { throw FileProblem.invalidOutput }
         if code > 1 { throw FileProblem.unreadable(urls[Int(code) - 2].lastPathComponent) }
         guard message.isEmpty else { throw UsageError(String(decoding: message, as: UTF8.self)) }
+        if operation == .word {
+            let doc = try read(urls[0])
+            guard doc.allowsCopying else { throw UsageError("This PDF does not allow its text to be copied.") }
+            let result = try WordFile(try PDFOutput(doc).data)
+            try result.write(to: destination)
+            let pictured = result.pictured == 0 ? "" : ", \(result.pictured) kept as pictures"
+            return "\(destination.lastPathComponent) · \(doc.pageCount) page\(doc.pageCount == 1 ? "" : "s")\(pictured), \(sizeLabel(result.data.count))"
+        }
         let doc: PDFDocument
         switch operation {
+        case .word: throw FileProblem.verification
         case .images: doc = try imagesToPDF(urls)
         case .compress: doc = try read(urls[0])
         case .extract, .rotate, .split, .combine:

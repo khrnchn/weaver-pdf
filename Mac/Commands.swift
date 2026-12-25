@@ -28,6 +28,7 @@ extension Reader: NSMenuItemValidation {
         add(file, "Split Before Selected Pages…", #selector(splitCopy))
         add(file, "Compress a Copy…", #selector(compressCopy))
         add(file, "Export Copy…", #selector(exportCopy), "s")
+        add(file, "Export to Word…", #selector(exportWord))
         file.addItem(.separator())
         add(file, "Print…", #selector(printPages), "p")
         file.addItem(.separator())

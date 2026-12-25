@@ -1,7 +1,7 @@
 import PDFKit
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "--cli" || arguments.first == "--mcp" { runAutomation(arguments) }
-if arguments == ["--self-test"] { try selfTest(); try contentTests(); try bookmarkTests(); try authorTests(); try utilityTests(); try imageTests(); try inkTests(); try lockTests(); exit(0) }
+if arguments == ["--self-test"] { try selfTest(); try contentTests(); try bookmarkTests(); try authorTests(); try utilityTests(); try wordTests(); try imageTests(); try inkTests(); try lockTests(); exit(0) }
 
 // PDFKit moves Tab between text fields only, so give the form a first look at each key.
 final class EditorWindow: NSWindow {

@@ -7,10 +7,11 @@ const USAGE: str = r#"Weaver --cli combine --output new.pdf a.pdf b.pdf [...]
 Weaver --cli extract|rotate --output new.pdf --pages 1,3 input.pdf
 Weaver --cli split --output part.pdf --pages 3,5 input.pdf
 Weaver --cli compress --output new.pdf input.pdf
+Weaver --cli word --output new.docx input.pdf
 Weaver --cli images --output new.pdf a.png [b.jpg ...]
 Weaver --mcp DIRECTORY"#
 
-const TOOLS: str = r#"{"tools":[{"name":"weaver_pdf","description":"Create a new PDF in the chosen directory. Plain filenames only. Pages are one-based, extracted in document order. Rotate turns selected pages clockwise. Split starts a new file at each listed page and writes output-1.pdf, output-2.pdf and so on. Compression is lossy.","inputSchema":{"type":"object","required":["operation","inputs","output"],"additionalProperties":false,"properties":{"operation":{"type":"string","enum":["combine","extract","split","rotate","compress","images"]},"inputs":{"type":"array","items":{"type":"string"},"minItems":1},"output":{"type":"string"},"pages":{"type":"array","items":{"type":"integer","minimum":1},"uniqueItems":true}}}}]}"#
+const TOOLS: str = r#"{"tools":[{"name":"weaver_pdf","description":"Create a new PDF in the chosen directory. Plain filenames only. Pages are one-based, extracted in document order. Rotate turns selected pages clockwise. Split starts a new file at each listed page and writes output-1.pdf, output-2.pdf and so on. Compression is lossy. Word writes an editable .docx copy.","inputSchema":{"type":"object","required":["operation","inputs","output"],"additionalProperties":false,"properties":{"operation":{"type":"string","enum":["combine","extract","split","rotate","compress","images","word"]},"inputs":{"type":"array","items":{"type":"string"},"minItems":1},"output":{"type":"string"},"pages":{"type":"array","items":{"type":"integer","minimum":1},"uniqueItems":true}}}}]}"#
 
 fn give(text: [u8], mut out: [u8]) -> i64 {
     for i in 0..text.len() {
@@ -21,7 +22,7 @@ fn give(text: [u8], mut out: [u8]) -> i64 {
 
 fn known(operation: str) -> bool {
     operation == "combine" || operation == "extract" || operation == "split" || operation == "rotate"
-        || operation == "compress" || operation == "images"
+        || operation == "compress" || operation == "images" || operation == "word"
 }
 
 // The request Swift runs, marked with a leading `>`.
@@ -493,7 +494,7 @@ pub fn files(operation: [u8], target: [u8], exists: bool, extensions: [u8], regu
         lowered.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
     }
     let output: Option<str> = try lowered.to_str()
-    if regular.len() == 0 || !(output is .Some(ext) && ext == "pdf") || exists { return 1 }
+    if regular.len() == 0 || !(output is .Some(ext) && ext == (if op == "word" { "docx" } else { "pdf" })) || exists { return 1 }
     let n: u64 = 0
     let ext = std.bytes.Bytes.new()
     for c in extensions {
