@@ -1,5 +1,4 @@
 import PDFKit
-import Quartz
 
 extension Reader {
     func palangTest() {
@@ -172,8 +171,7 @@ extension Reader {
         check(items.contains { $0.widgetStringValue == "One" && $0.fieldName == "Copy" } && items.contains { $0.url?.host == "example.com" }, "the field or link changed")
         check(view.document!.page(at: 0)!.annotations.contains(where: \.isPalang), "exporting took the mark off the open document")
 
-        let filter = QuartzFilter(url: URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter"))!
-        let small = PDFDocument(data: try! PDFOutput(PDFDocument(data: kept.dataRepresentation()!)!, filter: filter).data)!
+        let small = PDFDocument(data: try! PDFOutput(PDFDocument(data: kept.dataRepresentation()!)!, shrink: ["system"]).data)!
         check(small.page(at: 1)!.annotations.isEmpty && small.page(at: 1)!.string!.contains("PDRM"), "compressing changed the mark")
         shows(small.page(at: 1)!, turned, "the compressed page")
 
@@ -204,7 +202,7 @@ extension Reader {
         let copied = layered.render(source!)!, layers = PDFDocument(data: copied.exportData()!)!.page(at: 2)!
         check(layers.annotations.isEmpty, "the photo under a mark is still loose: \(layers.annotations.map(\.type))")
         shows(layers, cropped, "a mark on a photo")
-        do { _ = try PDFOutput(copied, filter: filter) } catch { check(false, "a marked photo cannot be compressed: \(error)") }
+        do { _ = try PDFOutput(copied, shrink: ["system"]) } catch { check(false, "a marked photo cannot be compressed: \(error)") }
 
         // A redaction on the same page turns the mark into part of the picture.
         var hidden = plan

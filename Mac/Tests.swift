@@ -756,6 +756,33 @@ func utilityTests() throws {
     } catch FileProblem.noSavings {
         print("PASS: refused larger compressed output, no reduction for this image")
     }
+    // Copied pages once made PDFKit crash when the document closed.
+    try autoreleasepool {
+        let copied = PDFDocument()
+        for i in 0..<mixed.pageCount { copied.insert(mixed.page(at: i)!.copy() as! PDFPage, at: i) }
+        do { _ = try PDFOutput(copied, compress: true) } catch FileProblem.noSavings {}
+    }
+    // Page coordinates need not start at zero.
+    let moved = samplePDF(["Boxes"])
+    moved.page(at: 0)!.setBounds(CGRect(x: -60, y: -80, width: 560, height: 760), for: .mediaBox)
+    for i in 0..<3 {
+        let box = PDFAnnotation(bounds: CGRect(x: 40 + i * 30, y: 300, width: 14, height: 14), forType: .widget, withProperties: nil)
+        box.widgetFieldType = .button
+        box.widgetControlType = .checkBoxControl
+        box.fieldName = "box\(i)"
+        box.buttonWidgetStateString = "Yes"
+        moved.page(at: 0)!.addAnnotation(box)
+    }
+    let form = PDFDocument(data: moved.dataRepresentation()!)!, ticked = Plan(count: 1).render(form)!
+    ticked.page(at: 0)!.formWidgets[1].buttonWidgetState = .onState
+    let saved = try PageFile(try PDFOutput(ticked, originals: [form.page(at: 0)!]).data)
+    // The box needs a drawing for both states, or another reader cannot untick it.
+    let page = saved.objects[saved.pages()[0]]!.head
+    let states = (saved.resolve(page.dict?["Annots"])?.array ?? []).map { item in
+        let box = saved.resolve(item)?.dict ?? [:], looks = saved.resolve(saved.resolve(box["AP"])?.dict?["N"])?.dict ?? [:]
+        return "\(box["AS"]?.name ?? "none") \(box["V"]?.name ?? "none") \(looks.keys.sorted())"
+    }
+    precondition(states == ["Off Off [\"Off\", \"Yes\"]", "Yes Yes [\"Off\", \"Yes\"]", "Off Off [\"Off\", \"Yes\"]"], "boxes on a moved page became \(states)")
     print("PASS: image import and overwrite guard")
     let target = directory.appendingPathComponent("extracted.pdf")
     let args = ["extract", "--output", target.path, "--pages", "1", output.path]

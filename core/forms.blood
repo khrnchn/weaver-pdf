@@ -217,8 +217,18 @@ fn lone_drawing(file: core.pdf.File, node: core.pdf.Node) -> Option<u64> {
     .None
 }
 
+// Buttons with their places measured from the corner of the page, which need not be at zero.
 fn buttons_on(file: core.pdf.File, page: u64) -> Vec<Button> {
     let result: Vec<Button> = []
+    let corner: Vec<f64> = []
+    let owner = file.head(page)
+    for _ in 0..32 {
+        for side in file.list(file.resolve(file.get(owner, "MediaBox"))) { if file.resolve(side) is .Number(value) { corner.push(value) } }
+        if corner.len() > 0 { break }
+        owner = file.resolve(file.get(owner, "Parent"))
+    }
+    let left = if corner.len() == 4 { std.num.min(corner[0], corner[2]) } else { 0.0f64 }
+    let bottom = if corner.len() == 4 { std.num.min(corner[1], corner[3]) } else { 0.0f64 }
     for item in file.list(file.resolve(file.get(file.head(page), "Annots"))) {
         let .Ref(number) = item else { continue }
         let node = file.head(number)
@@ -227,7 +237,7 @@ fn buttons_on(file: core.pdf.File, page: u64) -> Vec<Button> {
         if !file.is_name(kind, "Btn") { continue }
         let rect: Vec<f64> = []
         for side in file.list(file.resolve(file.get(node, "Rect"))) { if side is .Number(value) { rect.push(value) } }
-        if rect.len() == 4 { result.push(Button { x: std.num.min(rect[0], rect[2]), y: std.num.min(rect[1], rect[3]), number }) }
+        if rect.len() == 4 { result.push(Button { x: std.num.min(rect[0], rect[2]) - left, y: std.num.min(rect[1], rect[3]) - bottom, number }) }
     }
     result
 }

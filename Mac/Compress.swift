@@ -15,6 +15,47 @@ func sizeLimit(_ text: String) -> Int? {
     return Int(bytes)
 }
 
+// Quartz can free parts of a file twice while making it smaller, and crash then or later. So another copy of Weaver does
+// that work, and a crash there only means no result. `how` is "screen", "system", or "images" with dots per inch and quality.
+func shrunk(_ data: Data, _ how: [String]) -> Data? {
+    let helper = Process(), input = Pipe(), output = Pipe()
+    helper.executableURL = Bundle.main.executableURL
+    helper.arguments = ["--shrink"] + how
+    helper.standardInput = input
+    helper.standardOutput = output
+    helper.standardError = FileHandle.nullDevice
+    // Writing to a helper that is gone must fail, not end Weaver.
+    _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+    guard (try? helper.run()) != nil else { return nil }
+    DispatchQueue.global(qos: .userInitiated).async {
+        try? input.fileHandleForWriting.write(contentsOf: data)
+        try? input.fileHandleForWriting.close()
+    }
+    let result = try? output.fileHandleForReading.readToEnd()
+    helper.waitUntilExit()
+    return helper.terminationReason == .exit && helper.terminationStatus == 0 ? result : nil
+}
+
+func shrinkInput(_ how: [String]) -> Never {
+    var options: [PDFDocumentWriteOption: Any] = [.saveImagesAsJPEGOption: true, .optimizeImagesForScreenOption: true]
+    if how.first != "screen" {
+        var filter = QuartzFilter(url: URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter"))
+        if how.first == "images", how.count == 3, let dots = Int(how[1]), let quality = Double(how[2]) {
+            let images: [String: Any] = ["Compression Quality": quality, "ImageCompression": "ImageJPEGCompress",
+                                         "ImageScaleSettings": ["ImageResolution": dots, "ImageScaleInterpolate": true, "ImageSizeMax": 0, "ImageSizeMin": 0]]
+            filter = QuartzFilter(properties: ["Name": "Weaver", "FilterType": 1, "Domains": ["Applications": true],
+                                               "FilterData": ["ColorSettings": ["ImageSettings": images]]])
+        }
+        guard let filter else { _exit(1) }
+        options = [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter]
+    }
+    guard let data = try? FileHandle.standardInput.readToEnd(), let doc = PDFDocument(data: data),
+          let result = doc.dataRepresentation(options: options),
+          (try? FileHandle.standardOutput.write(contentsOf: result)) != nil else { _exit(1) }
+    // Leave without freeing the document, which is what crashes.
+    _exit(0)
+}
+
 private func shrink(_ data: Data, under limit: Int, baseline: Int, stopped: () -> Bool) throws -> PDFOutput {
     guard let fits = PDFDocument(data: data) else { throw FileProblem.verification }
     var sizes = [UInt64(data.count)], setting = [0.0, 0.0], latest: PDFOutput?, damage: FileProblem?
@@ -24,14 +65,10 @@ private func shrink(_ data: Data, under limit: Int, baseline: Int, stopped: () -
         if next < 0 { throw damage ?? (-next < baseline ? .tooLarge(Int(-next)) : .noSavings(baseline)) }
         if next == 1 { return try latest ?? PDFOutput(fits) }
         if stopped() { throw CancellationError() }
-        let images: [String: Any] = ["Compression Quality": setting[1], "ImageCompression": "ImageJPEGCompress",
-                                     "ImageScaleSettings": ["ImageResolution": Int(setting[0]), "ImageScaleInterpolate": true, "ImageSizeMax": 0, "ImageSizeMin": 0]]
-        guard let filter = QuartzFilter(properties: ["Name": "Weaver", "FilterType": 1, "Domains": ["Applications": true],
-                                                     "FilterData": ["ColorSettings": ["ImageSettings": images]]]),
-              let doc = PDFDocument(data: data), let untouched = PDFDocument(data: data) else { throw FileProblem.verification }
+        guard let doc = PDFDocument(data: data), let untouched = PDFDocument(data: data) else { throw FileProblem.verification }
         let originals = (0..<untouched.pageCount).compactMap { untouched.page(at: $0) }
         do {
-            let output = try withExtendedLifetime(untouched) { try PDFOutput(doc, filter: filter, originals: originals) }
+            let output = try withExtendedLifetime(untouched) { try PDFOutput(doc, shrink: ["images", "\(Int(setting[0]))", "\(setting[1])"], originals: originals) }
             sizes.append(UInt64(output.data.count))
             latest = output
         } catch FileProblem.lostText(let page) {

@@ -1,5 +1,4 @@
 import PDFKit
-import Quartz
 import UniformTypeIdentifiers
 
 enum FileProblem: LocalizedError {
@@ -62,10 +61,10 @@ struct PDFOutput {
     let pages: Int
     let originalSize: Int?
 
-    init(_ doc: PDFDocument, compress: Bool = false, filter: QuartzFilter? = nil, originals: [PDFPage] = [], baseline known: Int? = nil) throws {
+    init(_ doc: PDFDocument, compress: Bool = false, shrink: [String] = [], originals: [PDFPage] = [], baseline known: Int? = nil) throws {
         guard doc.pageCount > 0, let original = doc.exportData(originals: originals) else { throw FileProblem.verification }
-        func apply(_ filter: QuartzFilter) -> Data? {
-            guard let result = doc.exportData([PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter], originals: originals) else { return nil }
+        func filtered(_ how: [String]) -> Data? {
+            guard let result = doc.exportData(shrink: how, originals: originals) else { return nil }
             var count: UInt64 = 0
             let bytes = original.withUnsafeBytes { old in
                 result.withUnsafeBytes { new in
@@ -76,20 +75,15 @@ struct PDFOutput {
             guard let bytes else { return result }
             return Data(bytesNoCopy: bytes, count: Int(count), deallocator: .free)
         }
-        if let filter {
-            guard let filtered = apply(filter) else { throw FileProblem.verification }
+        if !shrink.isEmpty {
+            guard let smaller = filtered(shrink) else { throw FileProblem.verification }
             originalSize = original.count
-            data = filtered
+            data = smaller
         } else if compress {
-            let options: [PDFDocumentWriteOption: Any] = [.saveImagesAsJPEGOption: true,
-                                                           .optimizeImagesForScreenOption: true]
             let baseline = known ?? (try? doc.documentURL?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? original.count
-            var candidate = doc.exportData(options, originals: originals)
+            var candidate = doc.exportData(shrink: ["screen"], originals: originals)
             if (candidate?.count ?? baseline) >= baseline {
-                let url = URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter")
-                if let filter = QuartzFilter(url: url) {
-                    candidate = apply(filter)
-                }
+                candidate = filtered(["system"])
             }
             guard let optimized = candidate, optimized.count < baseline else { throw FileProblem.noSavings(baseline) }
             originalSize = baseline
@@ -112,7 +106,7 @@ struct PDFOutput {
             guard let source = before.page(at: i), source.formValues == page.formValues else {
                 throw FileProblem.badPage(i + 1)
             }
-            if compress || filter != nil {
+            if compress || !shrink.isEmpty {
                 guard source.rotation == page.rotation,
                       source.annotations.filter({ $0.type != "Popup" }).count ==
                         page.annotations.filter({ $0.type != "Popup" }).count else { throw FileProblem.badPage(i + 1) }

@@ -78,7 +78,7 @@ extension PDFDocument {
     }
 
     // `originals` holds the untouched page behind each page. Cross-marks become part of the page unless `editable`.
-    func exportData(_ options: [PDFDocumentWriteOption: Any] = [:], originals: [PDFPage] = [], editable: Bool = false) -> Data? {
+    func exportData(shrink: [String] = [], originals: [PDFPage] = [], editable: Bool = false) -> Data? {
         // Until its page is redrawn, a redaction only covers. Never let one out like that.
         guard redactedPages.isEmpty else { return nil }
         let pages = (0..<pageCount).map { page(at: $0)! }
@@ -89,7 +89,7 @@ extension PDFDocument {
             let room = shared.map { ($0, $0.widgetStringValue, $0.maximumLength > 0 ? $0.maximumLength : Int.max) }.sorted { $0.2 < $1.2 }
             for (widget, value, _) in room where value != nil { widget.widgetStringValue = value }
         }
-        guard var data = dataRepresentation(options: options) else { return nil }
+        guard var data = dataRepresentation() else { return nil }
         let crossed = pages.map { $0.annotations.filter(\.isPalang).count }.reduce(0, +)
         if crossed > 0, !editable {
             if isEncrypted {
@@ -98,11 +98,15 @@ extension PDFDocument {
                 guard let same = PDFDocument(data: data) else { return nil }
                 var plan = Plan(count: pageCount)
                 plan.marks = same.takePalangs()
-                guard let plain = plan.render(same)?.dataRepresentation(options: options) else { return nil }
+                guard let plain = plan.render(same)?.dataRepresentation() else { return nil }
                 data = plain
             }
             guard let burned = burnPalangs(data, count: crossed) else { return nil }
             data = burned
+        }
+        if !shrink.isEmpty {
+            guard let smaller = shrunk(data, shrink) else { return nil }
+            data = smaller
         }
         // Drawn text needs a rewrite too: PDFKit leaves out the length of the fonts it embeds.
         guard !widgets.isEmpty || crossed > 0 || pages.contains(where: { $0.annotations.contains { $0.type == "FreeText" } }) else { return data }
@@ -139,7 +143,9 @@ extension PDFDocument {
             let name = widget.fieldName?.precomposedStringWithCanonicalMapping.utf8
             let state = widget.widgetFieldType == .button ? widget.buttonWidgetStateString : ""
             text += Array(name ?? "".utf8) + state.utf8
-            fields.append(core_Field(page: UInt64(row), x: widget.bounds.minX, y: widget.bounds.minY, name: name.map { Int64($0.count) } ?? -1,
+            // Saving a copied page moves its corner to zero, so measure from there.
+            let corner = widget.page?.bounds(for: .mediaBox).origin ?? .zero
+            fields.append(core_Field(page: UInt64(row), x: widget.bounds.minX - corner.x, y: widget.bounds.minY - corner.y, name: name.map { Int64($0.count) } ?? -1,
                                      state: UInt64(state.utf8.count), filled: widget.isFilledField, required: widget.isRequiredField))
         }
         return (fields, text)
