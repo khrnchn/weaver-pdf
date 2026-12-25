@@ -65,4 +65,51 @@ func wordTests() throws {
         preconditionFailure("Did not stop")
     } catch is CancellationError {}
     print("PASS: Word export")
+
+    // A crooked, sideways scan of a form becomes text, boxes and a table.
+    let wide = 1240, high = 1754, sheet = CGRect(x: 0, y: 0, width: 595, height: 842)
+    let bitmap = CGContext(data: nil, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    bitmap.setFillColor(CGColor(red: 0.96, green: 0.95, blue: 0.93, alpha: 1))
+    bitmap.fill(CGRect(x: 0, y: 0, width: wide, height: high))
+    bitmap.scaleBy(x: CGFloat(wide) / 595, y: CGFloat(high) / 842)
+    bitmap.rotate(by: 0.015)
+    func put(_ text: String, _ x: CGFloat, _ y: CGFloat) {
+        bitmap.textPosition = CGPoint(x: x, y: y)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: NSFont(name: "Helvetica", size: 12)!])), bitmap)
+    }
+    put("Permohonan ini mesti diisi dengan lengkap", 80, 740)
+    for (row, name) in ["Nama", "Alamat"].enumerated() {
+        let y = 640 - CGFloat(row) * 40
+        bitmap.stroke(CGRect(x: 80, y: y, width: 120, height: 40))
+        bitmap.stroke(CGRect(x: 200, y: y, width: 260, height: 40))
+        put(name, 90, y + 15)
+    }
+    for (row, name) in ["Warganegara", "Pemastautin"].enumerated() {
+        let y = 500 - CGFloat(row) * 40
+        bitmap.stroke(CGRect(x: 80, y: y, width: 11, height: 11))
+        put(name, 100, y + 1)
+    }
+    bitmap.move(to: CGPoint(x: 82, y: 462)); bitmap.addLine(to: CGPoint(x: 89, y: 469))
+    bitmap.move(to: CGPoint(x: 82, y: 469)); bitmap.addLine(to: CGPoint(x: 89, y: 462))
+    bitmap.strokePath()
+    let scan = NSMutableData()
+    var side = CGRect(x: 0, y: 0, width: 842, height: 595)
+    let paper = CGContext(consumer: CGDataConsumer(data: scan)!, mediaBox: &side, nil)!
+    paper.beginPDFPage(nil)
+    paper.translateBy(x: 842, y: 0)
+    paper.rotate(by: .pi / 2)
+    paper.draw(bitmap.makeImage()!, in: sheet)
+    paper.endPDFPage()
+    paper.closePDF()
+    let read = try WordFile(scan as Data)
+    precondition(read.recognized == 1 && read.pictured == 0)
+    try FileManager.default.removeItem(at: output)
+    try read.write(to: output)
+    let made = try XMLDocument(data: try part("word/document.xml"))
+    let lines = try made.nodes(forXPath: "//*[local-name()='p']").compactMap(\.stringValue).joined(separator: "\n")
+    precondition(lines.contains("Permohonan ini mesti diisi dengan lengkap") && lines.contains("Alamat"), lines)
+    precondition(lines.filter { $0 == "☐" }.count == 1 && lines.filter { $0 == "☒" }.count == 1, lines)
+    let tables = try made.nodes(forXPath: "//*[local-name()='tbl']")
+    precondition(!tables.isEmpty)
+    print("PASS: Scan to Word")
 }

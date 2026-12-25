@@ -93,7 +93,9 @@ These are pictures of a signature. Weaver does not sign with a digital certifica
 
 Choose **Compress** for a smaller copy. Pick Balanced, or a limit such as Under 5 MB, or type your own such as 3 MB or 500 KB. With a limit, Weaver keeps the best of four image qualities that fits, and tells you the smallest readable size if none does. The save panel shows the sizes and a close view of the page before and after, so you can check small print first. You can cancel while it works. Weaver declines a compressed copy that would be larger or unchanged. Extraction, splitting and compression leave the working document's unsaved state intact.
 
-Choose **Word** to export a `.docx` copy you can edit. Paragraphs, columns, tables, lists, tick boxes, blanks to write on and footers become the real thing in Word, and each PDF page starts a new page. Drawings, sideways text and words in a font that does not say what its letters are become pictures. The layout is rebuilt from what the page looks like, so check it against the PDF. Fonts you do not have are replaced, form fields become plain text, and links lose their address. A scan becomes a picture unless you use Read Scans first.
+Choose **Word** to export a `.docx` copy you can edit. Paragraphs, columns, tables, lists, tick boxes, blanks to write on and footers become the real thing in Word, and each PDF page starts a new page. Drawings, sideways text and words in a font that does not say what its letters are become pictures. The layout is rebuilt from what the page looks like, so check it against the PDF. Fonts you do not have are replaced, form fields become plain text, and links lose their address.
+
+A scanned page is read with Apple Vision on this Mac and rebuilt as text, tables, tick boxes and logos. Crooked and sideways scans work, and so do labels in Chinese. Letters can be wrong, so check names and numbers. Italics and gray shading are lost, handwriting may be misread, and photos stay pictures. So do pages in other scripts, such as Arabic, Tamil or Japanese. The first scan after installing or updating takes about half a minute while macOS prepares its reader.
 
 ## Local automation
 
@@ -150,6 +152,7 @@ Weaver's logic is written in [Blood](https://github.com/anomalyco/blood) and bui
 | `core/card.blood` | Finds an identity card in a photo, straightens it and places it on the page |
 | `core/burn.blood` | Makes cross-marks part of the page in an exported copy |
 | `core/lib.blood` | Page order, rotation, extraction and ink |
+| `core/trace.blood` | Lines, tick boxes, bands and pictures of a scanned page |
 | `core/state.blood` | Which commands are available, window layout, bookmark targets and scan text |
 | `core/compress.blood` | Size limits and finding changed areas |
 | `core/cutout.blood` | Cuts a photographed signature out of its paper |

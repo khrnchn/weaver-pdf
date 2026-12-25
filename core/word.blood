@@ -54,6 +54,7 @@ struct Page {
     content: core.pdf.Span = core.pdf.Span { start: 0, len: 0 }
     lines: Vec<core.text.Line> = []
     whole: bool = false                 // Kept as one picture, because its text cannot be read.
+    scanned: bool = false               // Mostly a picture, with no words in sight.
 }
 
 fn middle(item: Item) -> core.text.Point { core.text.Point { x: (item.x + item.right) / 2.0, y: (item.top + item.bottom) / 2.0 } }
@@ -329,11 +330,21 @@ fn new_piece(move letters: Vec<Letter>) -> Piece {
     Piece { letters, x, right, y, size }
 }
 
+// Pages can share these with the ones next to them.
+fn shared(file: core.pdf.File, page: core.pdf.Node, key: str) -> core.pdf.Node {
+    let owner = page
+    for _ in 0..64 {
+        if !(file.get(owner, key) is .None) { break }
+        owner = file.resolve(file.get(owner, "Parent"))
+    }
+    file.get(owner, key)
+}
+
 fn read(move file: core.pdf.File) -> Page fails { core.pdf.TextProblem } {
     let head = file.head(file.page)
     let box: [f64; 4] = [0.0, 0.0, 612.0, 792.0]
     for key in ["MediaBox", "CropBox"] {
-        let list = file.list(file.resolve(file.get(head, key)))
+        let list = file.list(file.resolve(shared(file, head, key)))
         if list.len() != 4 { continue }
         let sides: Vec<f64> = []
         for node in list { sides.push(core.text.number(node, 0.0)) }
@@ -343,7 +354,7 @@ fn read(move file: core.pdf.File) -> Page fails { core.pdf.TextProblem } {
     }
     let width = box[2] - box[0]
     let height = box[3] - box[1]
-    let turn = (std.f64.max(-3600.0, std.f64.min(3600.0, core.text.number(file.get(head, "Rotate"), 0.0))).to_i64() % 360 + 360) % 360
+    let turn = (std.f64.max(-3600.0, std.f64.min(3600.0, core.text.number(shared(file, head, "Rotate"), 0.0))).to_i64() % 360 + 360) % 360
     let base = match turn {
         90 => core.text.Matrix { a: 0.0, b: 1.0, c: 1.0, d: 0.0, x: -box[1], y: -box[0] },
         180 => core.text.Matrix { a: -1.0, b: 0.0, c: 0.0, d: 1.0, x: box[2], y: -box[1] },
@@ -354,7 +365,7 @@ fn read(move file: core.pdf.File) -> Page fails { core.pdf.TextProblem } {
     let scan = core.text.Scan { content: EMPTY, resources: .None }
     let good = try {
         let content = page.file.decoded(page.file.get(head, "Contents"))?
-        let resources = page.file.resolve(page.file.get(head, "Resources"))
+        let resources = page.file.resolve(shared(page.file, head, "Resources"))
         page.content = content
         let state = core.text.State { matrix: base, font: 0, size: 0.0, spacing: 0.0, word_spacing: 0.0, stretch: 1.0, rise: 0.0, mode: 0.0,
             colors: EMPTY, space: .None, fill: EMPTY }
@@ -399,6 +410,9 @@ fn arrange(mut page: Page, mut scan: core.text.Scan) -> bool {
     for i in 0..used.len() { if strange[i] && unread[i] * 40 > used[i] { unknown += used[i] } }
     if unknown * 2 > scan.glyphs.len() { return false }
     let read_scan = hidden > visible
+    let covered = 0.0f64
+    for cell in scan.pictures { covered += cell.width * cell.height }
+    page.scanned = covered > page.width * page.height * 0.5 && (read_scan || visible == 0)
 
     // Work out what stays a picture.
     let cells: Vec<core.Cell> = []
@@ -538,7 +552,8 @@ fn arrange(mut page: Page, mut scan: core.text.Scan) -> bool {
             blank = true
             continue
         }
-        let size = show.size * show.scale
+        // The height of the letters, since they can be stretched sideways.
+        let size = show.size * (show.matrix.a * show.matrix.d - show.matrix.b * show.matrix.c).abs() / show.scale
         let right = glyph.at.x + (glyph.width - show.spacing * show.stretch) * show.scale
         if !(size > 0.5 && size < 2000.0) || right < 0.0 || glyph.at.x > page.width || glyph.at.y < 0.0 || glyph.at.y - size > page.height { continue }
         let shade = NO_INK
@@ -1815,14 +1830,15 @@ fn write_document(pages: [Page], pictures: [u8], sizes: [u64]) -> std.bytes.Byte
     zip.finish()
 }
 
-// What a one-page file needs drawn: a count, then where each picture is, four numbers each, then the page as a
-// file without the words that become text.
+// What a one-page file needs drawn: a count, then 1 for a page whose words cannot be read here but can be seen, then
+// where each picture is, four numbers each, then the page as a file without the words that become text.
 @export("weaver_word_pictures")
 pub fn word_pictures(data: [u8], mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
     count = 0
     let page = try { read(core.pdf.parse(data)?)? } catch { core.pdf.TextProblem { .. } => return .None }
     let out = std.bytes.Bytes.new()
     out.push_u64_le(page.pictures.len())
+    out.push_u64_le(if page.whole || page.scanned { 1 } else { 0 })
     for area in page.pictures { for part in [area.x, area.y, area.width, area.height] { out.push_u64_le(part.to_bits()) } }
     if page.pictures.len() == 0 { return .Some(core.pdf.give(out, mut count)) }
     if !page.whole {

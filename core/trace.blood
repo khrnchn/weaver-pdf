@@ -1,0 +1,752 @@
+namespace core.trace
+
+// Finds what a scanned page shows besides its words: how far it is turned, the lines of its tables, its checkboxes,
+// and its pictures, stamps and signatures.
+//
+// Pixels are gray, one byte each, in rows from the top. Everything is measured in pixels from the top left corner.
+
+// A word that was read, by the box around it.
+@repr(C) @derive(Copy)
+pub struct Word { x: f64, y: f64, width: f64, height: f64 }
+
+@derive(Copy)
+struct Stroke { at: f64, from: u64, to: u64, low: u64, high: u64, weight: u64, sum: u64 }
+
+@derive(Copy)
+struct Box { left: u64, top: u64, right: u64, bottom: u64, ink: u64 }
+
+struct Sheet { ink: Vec<u8>, width: u64, height: u64, point: f64 }
+
+const MAX_STROKES: u64 = 4000
+
+// Ink is darker than the paper around it, so shadows do not count. A close look finds letters and lines, and a wide
+// one finds solid areas.
+fn ink_of(pixels: [u8], width: u64, height: u64, point: f64) -> Vec<u8> {
+    let ink = Vec.filled(width * height, 0u8)
+    add_ink(mut ink, pixels, width, height, std.num.max((point * 8.0).to_u64(), 4), 87)
+    add_ink(mut ink, pixels, width, height, std.num.max((point * 60.0).to_u64(), 20), 78)
+    ink
+}
+
+fn add_ink(mut ink: Vec<u8>, pixels: [u8], width: u64, height: u64, reach: u64, least: u64) {
+    // Sums of each column over the rows in reach, moved down one row at a time.
+    let columns = Vec.filled(width, 0u64)
+    let rows: u64 = 0
+    for y in 0..std.num.min(reach, height) {
+        for x in 0..width { columns[x] += pixels[y * width + x].to_u64() }
+        rows += 1
+    }
+    for y in 0..height {
+        if y + reach < height {
+            for x in 0..width { columns[x] += pixels[(y + reach) * width + x].to_u64() }
+            rows += 1
+        }
+        if y > reach {
+            for x in 0..width { columns[x] -= pixels[(y - reach - 1) * width + x].to_u64() }
+            rows -= 1
+        }
+        let sum: u64 = 0
+        let count: u64 = 0
+        for x in 0..std.num.min(reach, width) {
+            sum += columns[x]
+            count += rows
+        }
+        for x in 0..width {
+            if x + reach < width {
+                sum += columns[x + reach]
+                count += rows
+            }
+            if x > reach {
+                sum -= columns[x - reach - 1]
+                count -= rows
+            }
+            let value = pixels[y * width + x].to_u64()
+            if value * count * 100 < sum * least && value < 228 || value < 70 { ink[y * width + x] = 1 }
+        }
+    }
+}
+
+// How far the page is turned, in degrees clockwise, up to four either way. Rows of words and lines are sharpest when
+// they are level.
+fn skew(sheet: Sheet) -> f64 {
+    let points: Vec<(f64, f64)> = []
+    let step = std.num.max(sheet.width * sheet.height / 1_500_000, 1)
+    // Only the lower edge of ink says where a row is.
+    for y in 0..(sheet.height - 1) {
+        let x = y * 7 % step
+        while x < sheet.width {
+            if sheet.ink[y * sheet.width + x] == 1 && sheet.ink[(y + 1) * sheet.width + x] == 0 { points.push((x.to_f64(), y.to_f64())) }
+            x += step
+        }
+    }
+    if points.len() < 200 { return 0.0 }
+    let best = 0.0f64
+    let most = 0.0f64
+    for (span, by) in [(4.0f64, 0.2f64), (0.2, 0.05)] {
+        let middle = best
+        let turn = middle - span
+        while turn <= middle + span + 0.001 {
+            let slope = std.f64.tan(turn * std.f64.PI / 180.0)
+            let shift = slope.abs() * sheet.width.to_f64()
+            let bins = Vec.filled(sheet.height + shift.to_u64() + 3, 0u32)
+            for (x, y) in points { bins[(y - slope * x + (if slope > 0.0 { shift } else { 0.0 })).to_u64()] += 1 }
+            let score = 0.0f64
+            for bin in bins { score += bin.to_f64() * bin.to_f64() }
+            // Prefer no turn when it hardly matters.
+            if score > most * 1.0001 {
+                most = score
+                best = turn
+            }
+            turn += by
+        }
+    }
+    best
+}
+
+// Long thin runs of ink. `level` looks along rows, and otherwise along columns.
+fn strokes(sheet: Sheet, level: bool, least: u64) -> Vec<Stroke> {
+    let width = sheet.width
+    let ink = sheet.ink.view_of()
+    let outer = if level { sheet.height } else { width }
+    let inner = if level { width } else { sheet.height }
+    let along: u64 = if level { 1 } else { width }
+    let across: u64 = if level { width } else { 1 }
+    let done: Vec<Stroke> = []
+    let open: Vec<Stroke> = []
+    if outer < 3 { return done }
+    for o in 1..(outer - 1) {
+        let i: u64 = 0
+        while i < inner {
+            let at = o * across + i * along
+            // Neighbors count too, since a line is seldom quite level.
+            if ink[at] | ink[at - across] | ink[at + across] == 0 {
+                i += 1
+                continue
+            }
+            let from = i
+            let to = i
+            while i < inner && i - to <= 2 {
+                let place = o * across + i * along
+                if ink[place] | ink[place - across] | ink[place + across] == 1 { to = i }
+                i += 1
+            }
+            let len = to + 1 - from
+            if len < least { continue }
+            let found = false
+            for stroke in mut open {
+                if found || stroke.high + 2 < o { continue }
+                let shared = std.num.min(stroke.to, to + 1).to_f64() - std.num.max(stroke.from, from).to_f64()
+                if shared < std.num.min(len, stroke.to - stroke.from).to_f64() * 0.3 { continue }
+                stroke.from = std.num.min(stroke.from, from)
+                stroke.to = std.num.max(stroke.to, to + 1)
+                stroke.high = o
+                stroke.weight += len
+                stroke.sum += len * o
+                found = true
+            }
+            if !found { open.push(Stroke { at: 0.0, from, to: to + 1, low: o, high: o, weight: len, sum: len * o }) }
+        }
+        let k: u64 = 0
+        while k < open.len() {
+            if open[k].high + 2 < o || o + 2 == outer {
+                done.push(open[k])
+                let _ = try open.swap_remove(k)
+            } else { k += 1 }
+        }
+        if done.len() + open.len() > MAX_STROKES * 4 { return [] }
+    }
+    let thin: Vec<Stroke> = []
+    for stroke in done {
+        let len = (stroke.to - stroke.from).to_f64()
+        let thick = stroke.weight.to_f64() / len - 2.0
+        // Bars of a letter or a logo are thick for their length.
+        if thick > sheet.point * (if len < sheet.point * 50.0 { 1.7 } else { 3.0 }) || thick * 4.0 > len { continue }
+        // Rows of small letters look like lines too, but have ink on both sides.
+        let apart = (sheet.point * 1.1).to_u64() + (thick / 2.0).to_u64()
+        let crowded: u64 = 0
+        // Columns of letters have gaps, so only short upright lines can be a part of one.
+        for side in [stroke.low - std.num.min(stroke.low, apart + 1), stroke.high + apart] {
+            if side + 2 >= outer || !level && len > sheet.point * 50.0 { continue }
+            let near = if level { share(sheet, stroke.from, side, stroke.to, side + 2) } else { share(sheet, side, stroke.from, side + 2, stroke.to) }
+            if near > 0.22 && near < 0.85 { crowded += 1 }
+        }
+        if crowded > 0 { continue }
+        thin.push(Stroke { at: stroke.sum.to_f64() / stroke.weight.to_f64() + 0.5, ..stroke })
+    }
+    thin.sort_by { a, b => a.at.cmp(b.at) }
+    // Join the pieces of a broken line.
+    let gap = (sheet.point * 2.5).to_u64()
+    let before = thin.len() + 1
+    while thin.len() < before {
+        before = thin.len()
+        thin = join(sheet, thin, gap)
+    }
+    thin
+}
+
+fn join(sheet: Sheet, strokes: [Stroke], gap: u64) -> Vec<Stroke> {
+    let joined: Vec<Stroke> = []
+    for stroke in strokes {
+        let found = false
+        for other in mut joined {
+            if found || (stroke.at - other.at).abs() > sheet.point * 1.3 || stroke.from > other.to + gap || other.from > stroke.to + gap { continue }
+            other.from = std.num.min(other.from, stroke.from)
+            other.to = std.num.max(other.to, stroke.to)
+            other.low = std.num.min(other.low, stroke.low)
+            other.high = std.num.max(other.high, stroke.high)
+            other.at = (other.at * other.weight.to_f64() + stroke.at * stroke.weight.to_f64()) / (other.weight + stroke.weight).to_f64()
+            other.weight += stroke.weight
+            found = true
+        }
+        if !found { joined.push(stroke) }
+    }
+    joined
+}
+
+fn share(sheet: Sheet, left: u64, top: u64, right: u64, bottom: u64) -> f64 {
+    let count: u64 = 0
+    for y in top..bottom { for x in left..right { count += sheet.ink[y * sheet.width + x].to_u64() } }
+    count.to_f64() / std.num.max((right - left) * (bottom - top), 1).to_f64()
+}
+
+// Small squares of paper with ink all around, from 3 to 13 points wide. Shadows and thick sides do not matter.
+fn empty_boxes(sheet: Sheet) -> Vec<Box> {
+    let result: Vec<Box> = []
+    let width = sheet.width
+    let least = (sheet.point * 2.7).to_u64()
+    let most = (sheet.point * 13.0).to_u64()
+    // 1 for paper that was seen, 2 when it belongs to something larger.
+    let seen = Vec.filled(sheet.ink.len(), 0u8)
+    let waiting: Vec<u64> = []
+    let cells: Vec<u64> = []
+    // Thin sides can have holes of one pixel.
+    let wall = sheet.ink.clone()
+    for at in 0..(wall.len() - width - 1) { if sheet.ink[at + 1] == 1 || sheet.ink[at + width] == 1 { wall[at] = 1 } }
+    for start in width..wall.len() {
+        if wall[start] == 1 || seen[start] > 0 || start % width == 0 || wall[start - 1] == 0 || wall[start - width] == 0 { continue }
+        cells.clear()
+        waiting.push(start)
+        seen[start] = 1
+        let box = Box { left: start % width, top: start / width, right: start % width + 1, bottom: start / width + 1, ink: 0 }
+        let small = true
+        while waiting.try_pop() is .Some(at) {
+            let x = at % width
+            let y = at / width
+            cells.push(at)
+            box = Box { left: std.num.min(box.left, x), top: std.num.min(box.top, y), right: std.num.max(box.right, x + 1), bottom: std.num.max(box.bottom, y + 1), ink: 0 }
+            if box.right - box.left > most || box.bottom - box.top > most || x < 12 || y < 12 || x + 12 >= width || y + 12 >= sheet.height { small = false }
+            if !small { break }
+            for next in [at - 1, at + 1, at - width, at + width] {
+                if wall[next] == 1 { continue }
+                if seen[next] == 2 { small = false }
+                if seen[next] > 0 { continue }
+                seen[next] = 1
+                waiting.push(next)
+            }
+        }
+        if !small {
+            for at in cells { seen[at] = 2 }
+            while waiting.try_pop() is .Some(at) { seen[at] = 2 }
+            continue
+        }
+        let wide = box.right - box.left
+        let tall = box.bottom - box.top
+        if wide < least || tall < least || wide * 4 < tall * 3 || tall * 4 < wide * 3 || cells.len() * 100 < wide * tall * 85 { continue }
+        // Letters are round inside, on one side at least.
+        let square = true
+        for x in [box.left, box.right - 3] { for y in [box.top, box.bottom - 3] { if share(sheet, x, y, x + 3, y + 3) > 0.45 { square = false } } }
+        if !square { continue }
+        // The squares of a grid share their sides with others.
+        let lines: u64 = 0
+        let reach = (sheet.point * 8.0).to_u64()
+        for y in [box.top - 1, box.bottom + 1] {
+            if share_side(sheet, box.left - std.num.min(box.left, reach), box.left, y, true) > 0.85 { lines += 1 }
+            if share_side(sheet, box.right, std.num.min(box.right + reach, width), y, true) > 0.85 { lines += 1 }
+        }
+        if lines > 1 { continue }
+        // Take in the sides and the shadow.
+        let whole = Box { right: box.right + 1, bottom: box.bottom + 1, ..box }
+        for _ in 0..(sheet.point * 4.0).to_u64() {
+            if share(sheet, whole.left - 1, box.top, whole.left, box.bottom) > 0.5 { whole.left -= 1 }
+            if share(sheet, whole.right, box.top, whole.right + 1, box.bottom) > 0.5 { whole.right += 1 }
+            if share(sheet, box.left, whole.top - 1, box.right, whole.top) > 0.5 { whole.top -= 1 }
+            if share(sheet, box.left, whole.bottom, box.right, whole.bottom + 1) > 0.5 { whole.bottom += 1 }
+        }
+        // Letters have others next to them, or round corners.
+        let before = (sheet.point * 2.2).to_u64()
+        let after = (sheet.point * 1.2).to_u64()
+        if whole.left < before || whole.right + after > width || whole.bottom + 3 > sheet.height { continue }
+        if share(sheet, whole.left - before, whole.top, whole.left - 1, whole.bottom) > 0.15 || share(sheet, whole.right + 1, whole.top, whole.right + after, whole.bottom) > 0.2 { continue }
+        let corners = [share(sheet, box.left - 2, box.top - 2, box.left, box.top), share(sheet, box.right + 1, box.top - 2, box.right + 3, box.top),
+            share(sheet, box.left - 2, box.bottom + 1, box.left, box.bottom + 3), share(sheet, box.right + 1, box.bottom + 1, box.right + 3, box.bottom + 3)]
+        if corners[0] < 0.2 || corners[1] < 0.2 || corners[2] < 0.2 || corners[3] < 0.2 { continue }
+        // The left side of a P goes on below its loop, and that of a B above the lower one.
+        if whole.top > 5 && share(sheet, box.left - 3, whole.top - 5, box.left, whole.top - 2) > 0.4 { continue }
+        if whole.bottom + 5 < sheet.height && share(sheet, box.left - 3, whole.bottom + 2, box.left, whole.bottom + 5) > 0.4 { continue }
+        result.push(whole)
+        if result.len() > 2000 { return [] }
+    }
+    result
+}
+
+// Squares with a tick or a cross in them, which have four straight sides.
+fn checkboxes(sheet: Sheet) -> Vec<Box> {
+    let result = empty_boxes(sheet)
+    let least = (sheet.point * 6.0).to_u64()
+    let most = (sheet.point * 16.0).to_u64()
+    if sheet.height < least + 4 { return result }
+    for y in 1..(sheet.height - least - 2) {
+        let x: u64 = 1
+        while x + least + 2 < sheet.width {
+            if sheet.ink[y * sheet.width + x] == 0 || sheet.ink[(y - 1) * sheet.width + x] == 1 {
+                x += 1
+                continue
+            }
+            let end = x
+            while end < sheet.width - 1 && (sheet.ink[y * sheet.width + end] == 1 || sheet.ink[(y + 1) * sheet.width + end] == 1) { end += 1 }
+            let wide = end - x
+            let left = x
+            x = end + 1
+            if wide < least || wide > most { continue }
+            let known = false
+            for box in result { if left + 3 >= box.left && left <= box.right && y + 3 >= box.top && y <= box.bottom { known = true } }
+            if known { continue }
+            let tall = wide * 3 / 4
+            while tall <= wide * 5 / 4 && y + tall + 2 < sheet.height {
+                let bottom = y + tall
+                // Each side may be up to three pixels off.
+                let sides = [share_side(sheet, left, end, bottom, true), share_side(sheet, y, bottom, left + 1, false), share_side(sheet, y, bottom, end - 2, false)]
+                if sides[0] > 0.9 && sides[1] > 0.9 && sides[2] > 0.9 {
+                    // A letter has round corners or more inside it than a tick.
+                    // Nothing touches it, though it may have a shadow below and to the right.
+                    let inset = wide * 3 / 10
+                    let inside = share(sheet, left + inset, y + inset, end - inset, bottom + 1 - inset)
+                    if inside > 0.18 && inside < 0.8 && left > 8 && y > 8 && end + 10 < sheet.width && bottom + 10 < sheet.height {
+                        let clear = true
+                        for k in 3..8 {
+                            if share(sheet, left - k, y, left - k + 1, bottom) > 0.5 || share(sheet, left, y - k, end, y - k + 1) > 0.5 { clear = false }
+                            if k > 5 && (share(sheet, end + k, y, end + k + 1, bottom) > 0.5 || share(sheet, left, bottom + k, end, bottom + k + 1) > 0.5) { clear = false }
+                        }
+                        // Letters have others next to them, and round corners.
+                        if left < 14 || share(sheet, left - 12, y, left - 3, bottom) > 0.08 { clear = false }
+                        if share(sheet, end - 3, y, end, y + 3) < 0.6 || share(sheet, end - 3, bottom - 2, end, bottom + 1) < 0.6 { clear = false }
+                        // The left side of a P goes on below its loop.
+                        if share(sheet, left, bottom + 6, left + 4, bottom + 9) > 0.4 { clear = false }
+                        // The right side of a B or a D is round, so ink is past it halfway but not at its corners.
+                        let half = y + tall / 2
+                        if share(sheet, end + 1, half - 3, end + 4, half + 3) > share(sheet, end + 1, bottom - 2, end + 4, bottom + 1) + 0.4 { clear = false }
+                        // Another letter follows closely, while a tick only sticks out at the top.
+                        if share(sheet, end + 2, half, end + 8, bottom) > 0.08 { clear = false }
+                        if !clear { break }
+                        // Neither a tick nor a cross leaves this much of it empty.
+                        let part = std.num.min(wide, tall) * 52 / 100
+                        let mark: u64 = 1
+                        for down in 0..(tall - part) { for over in 0..(wide - part) { if share(sheet, left + over, y + down, left + over + part, y + down + part) == 0.0 { mark = 0 } } }
+                        result.push(Box { left, top: y, right: end, bottom: bottom + 1, ink: mark })
+                    }
+                    break
+                }
+                tall += 1
+            }
+            if result.len() > 2000 { return [] }
+        }
+    }
+    // Boxes on a page are about as large as each other, and letters are smaller.
+    let sizes = [b.right - b.left for b in result]
+    sizes.sort()
+    if sizes.len() > 4 {
+        let usual = sizes[sizes.len() / 2]
+        result.retain { b => (b.right - b.left) * 10 > usual * 7 }
+    }
+    result
+}
+
+fn share_side(sheet: Sheet, from: u64, to: u64, at: u64, level: bool) -> f64 {
+    let count: u64 = 0
+    for i in from..to {
+        let hit = false
+        for near in (at - 1)..(at + 2) {
+            let place = if level { near * sheet.width + i } else { i * sheet.width + near }
+            if place < sheet.ink.len() && sheet.ink[place] == 1 { hit = true }
+        }
+        if hit { count += 1 }
+    }
+    count.to_f64() / (to - from).to_f64()
+}
+
+fn erase(mut sheet: Sheet, left: f64, top: f64, right: f64, bottom: f64) {
+    let x = std.f64.max(left, 0.0).to_u64()
+    let to = std.num.min(std.f64.max(right, 0.0).to_u64(), sheet.width)
+    for y in std.f64.max(top, 0.0).to_u64()..std.num.min(std.f64.max(bottom, 0.0).to_u64(), sheet.height) {
+        for i in x..to { sheet.ink[y * sheet.width + i] = 0 }
+    }
+}
+
+fn touches(a: Stroke, others: [Stroke], near: f64) -> bool {
+    for b in others {
+        if a.at < b.from.to_f64() - near || a.at > b.to.to_f64() + near { continue }
+        if b.at > a.from.to_f64() - near && b.at < a.to.to_f64() + near { return true }
+    }
+    false
+}
+
+// Solid areas of one color, which often have words on them in white.
+fn find_bands(mut sheet: Sheet, pixels: [u8]) -> Vec<Box> {
+    let result: Vec<Box> = []
+    let size = std.num.max((sheet.point * 1.8).to_u64(), 2)
+    let wide = sheet.width / size
+    let high = sheet.height / size
+    let solid = Vec.filled(wide * high, false)
+    for y in 0..high { for x in 0..wide { solid[y * wide + x] = share(sheet, x * size, y * size, x * size + size, y * size + size) > 0.9 } }
+    let waiting: Vec<u64> = []
+    for start in 0..solid.len() {
+        if !solid[start] { continue }
+        let left = wide
+        let top = high
+        let right: u64 = 0
+        let bottom: u64 = 0
+        waiting.push(start)
+        solid[start] = false
+        while waiting.try_pop() is .Some(cell) {
+            let x = cell % wide
+            let y = cell / wide
+            left = std.num.min(left, x)
+            right = std.num.max(right, x + 1)
+            top = std.num.min(top, y)
+            bottom = std.num.max(bottom, y + 1)
+            if x > 0 && solid[cell - 1] { solid[cell - 1] = false; waiting.push(cell - 1) }
+            if x + 1 < wide && solid[cell + 1] { solid[cell + 1] = false; waiting.push(cell + 1) }
+            if y > 0 && solid[cell - wide] { solid[cell - wide] = false; waiting.push(cell - wide) }
+            if y + 1 < high && solid[cell + wide] { solid[cell + wide] = false; waiting.push(cell + wide) }
+        }
+        let box = Box { left: left * size, top: top * size, right: right * size, bottom: bottom * size, ink: 0 }
+        let w = (box.right - box.left).to_f64() / sheet.point
+        let h = (box.bottom - box.top).to_f64() / sheet.point
+        if w < 24.0 || h < 1.5 || h < 8.0 && w < 60.0 || h > 100.0 { continue }
+        // The shadow of the paper's edge.
+        if box.left < size * 2 || box.top < size * 2 || box.right + size * 2 > sheet.width || box.bottom + size * 2 > sheet.height { continue }
+        for _ in 0..(size * 2) {
+            if box.top > 1 && share(sheet, box.left, box.top - 1, box.right, box.top) > 0.5 { box.top -= 1 }
+            if box.bottom + 1 < sheet.height && share(sheet, box.left, box.bottom, box.right, box.bottom + 1) > 0.5 { box.bottom += 1 }
+            if box.left > 1 && share(sheet, box.left - 1, box.top, box.left, box.bottom) > 0.5 { box.left -= 1 }
+            if box.right + 1 < sheet.width && share(sheet, box.right, box.top, box.right + 1, box.bottom) > 0.5 { box.right += 1 }
+        }
+        if share(sheet, box.left, box.top, box.right, box.bottom) < 0.6 { continue }
+        // A photo has many shades.
+        let shades = Vec.filled(256, 0u64)
+        let total: u64 = 0
+        for y in box.top..box.bottom {
+            for x in box.left..box.right {
+                if sheet.ink[y * sheet.width + x] == 0 { continue }
+                shades[pixels[y * sheet.width + x].to_u64()] += 1
+                total += 1
+            }
+        }
+        let most: u64 = 0
+        let usual: u64 = 0
+        for from in 0..216 {
+            let near: u64 = 0
+            for shade in from..(from + 40) { near += shades[shade] }
+            if near > most {
+                most = near
+                usual = from + 20
+            }
+        }
+        if most * 100 < total * 70 { continue }
+        // The ink of a band is what has another shade.
+        let edge = (sheet.point * 1.5).to_u64()
+        for y in (box.top - std.num.min(box.top, edge))..std.num.min(box.bottom + edge, sheet.height) {
+            for x in (box.left - std.num.min(box.left, edge))..std.num.min(box.right + edge, sheet.width) {
+                let shade = pixels[y * sheet.width + x].to_u64()
+                let within = y >= box.top + 2 && y + 2 < box.bottom && x >= box.left + 2 && x + 2 < box.right
+                sheet.ink[y * sheet.width + x] = if within && std.num.max(shade, usual) - std.num.min(shade, usual) > 45 { 1 } else { 0 }
+            }
+        }
+        result.push(box)
+        if result.len() > 1000 { return [] }
+    }
+    result
+}
+
+// The lines of tables and forms. Short ones count only when they meet another, or letters would be full of them.
+fn find_lines(sheet: Sheet, words: [Word]) -> (Vec<Stroke>, Vec<Stroke>) {
+    let point = sheet.point
+    let level = strokes(sheet, true, (point * 7.0).to_u64())
+    let upright = strokes(sheet, false, (point * 7.0).to_u64())
+    level.retain { s =>
+        let inside = false
+        // Nor is it a line when it runs through words.
+        let through = 0.0f64
+        for w in words {
+            if s.at > w.y + w.height * 0.2 && s.at < w.y + w.height * 0.8 { through += std.f64.max(std.f64.min(s.to.to_f64(), w.x + w.width) - std.f64.max(s.from.to_f64(), w.x), 0.0) }
+        }
+        if through > (s.to - s.from).to_f64() * 0.6 { inside = true }
+        for w in words {
+            if s.at > w.y + w.height * 0.1 && s.at < w.y + w.height * 0.88 && s.from.to_f64() > w.x - point && s.to.to_f64() < w.x + w.width + point { inside = true }
+        }
+        !inside
+    }
+    upright.retain { s =>
+        let inside = false
+        for w in words {
+            if s.at > w.x - 1.0 && s.at < w.x + w.width + 1.0 && s.from.to_f64() > w.y - point * 1.5 && s.to.to_f64() < w.y + w.height + point * 1.5 { inside = true }
+        }
+        !inside
+    }
+    let near = point * 1.6
+    let long_level = [s for s in level if (s.to - s.from).to_f64() > point * 36.0 && s.at > point * 14.0 && s.at < sheet.height.to_f64() - point * 14.0 || touches(s, upright, near)]
+    let long_upright = [s for s in upright if (s.to - s.from).to_f64() > point * 50.0 && s.at > point * 14.0 && s.at < sheet.width.to_f64() - point * 14.0 || touches(s, level, near)]
+    // Ends that nearly meet a line should meet it.
+    for s in mut long_level {
+        for o in long_upright {
+            if s.at < o.from.to_f64() - near || s.at > o.to.to_f64() + near { continue }
+            if (s.from.to_f64() - o.at).abs() < near { s.from = o.at.to_u64() }
+            if (s.to.to_f64() - o.at).abs() < near { s.to = o.at.to_u64() }
+        }
+    }
+    for s in mut long_upright {
+        for o in long_level {
+            if s.at < o.from.to_f64() - near || s.at > o.to.to_f64() + near { continue }
+            if (s.from.to_f64() - o.at).abs() < near { s.from = o.at.to_u64() }
+            if (s.to.to_f64() - o.at).abs() < near { s.to = o.at.to_u64() }
+        }
+    }
+    (long_level, long_upright)
+}
+
+// Areas of ink that are left once words and lines are gone.
+fn find_pictures(sheet: Sheet) -> Vec<Box> {
+    let size = std.num.max((sheet.point * 3.0).to_u64(), 2)
+    let wide = sheet.width / size + 1
+    let high = sheet.height / size + 1
+    let cells = Vec.filled(wide * high, 0u32)
+    for y in 0..sheet.height { for x in 0..sheet.width { if sheet.ink[y * sheet.width + x] == 1 { cells[y / size * wide + x / size] += 1 } } }
+    let least = std.num.max(size * size / 16, 2).to_u32()
+    let result: Vec<Box> = []
+    let waiting: Vec<u64> = []
+    for start in 0..cells.len() {
+        if cells[start] < least { continue }
+        let box = Box { left: wide, top: high, right: 0, bottom: 0, ink: 0 }
+        waiting.push(start)
+        box.ink += cells[start].to_u64()
+        cells[start] = 0
+        while waiting.try_pop() is .Some(cell) {
+            let x = cell % wide
+            let y = cell / wide
+            box.left = std.num.min(box.left, x)
+            box.right = std.num.max(box.right, x + 1)
+            box.top = std.num.min(box.top, y)
+            box.bottom = std.num.max(box.bottom, y + 1)
+            for ny in (y - std.num.min(y, 2))..std.num.min(y + 3, high) {
+                for nx in (x - std.num.min(x, 2))..std.num.min(x + 3, wide) {
+                    let next = ny * wide + nx
+                    if cells[next] < least { continue }
+                    box.ink += cells[next].to_u64()
+                    cells[next] = 0
+                    waiting.push(next)
+                }
+            }
+        }
+        result.push(Box { left: box.left * size, top: box.top * size, right: std.num.min(box.right * size, sheet.width), bottom: std.num.min(box.bottom * size, sheet.height), ink: box.ink })
+    }
+    let point = sheet.point
+    result.retain { b =>
+        let w = (b.right - b.left).to_f64()
+        let h = (b.bottom - b.top).to_f64()
+        // The shadow of the paper's edge, and dust.
+        let edge = b.left < size * 2 || b.top < size * 2 || b.right + size * 2 > sheet.width || b.bottom + size * 2 > sheet.height
+        // What is left of a frame is mostly empty.
+        let frame = w * h > (sheet.width * sheet.height).to_f64() * 0.05 && b.ink.to_f64() < w * h * 0.04
+        !frame && !(edge && std.f64.min(w, h) < point * 24.0) && std.f64.max(w, h) >= point * 9.0 && std.f64.min(w, h) >= point * 4.0 && b.ink.to_f64() > point * point * 8.0
+    }
+    // Parts of one picture overlap.
+    let merged = true
+    while merged {
+        merged = false
+        let i: u64 = 0
+        while i < result.len() {
+            let j = i + 1
+            while j < result.len() {
+                let a = result[i]
+                let b = result[j]
+                if a.left < b.right + size * 2 && b.left < a.right + size * 2 && a.top < b.bottom + size * 2 && b.top < a.bottom + size * 2 {
+                    result[i] = Box { left: std.num.min(a.left, b.left), top: std.num.min(a.top, b.top), right: std.num.max(a.right, b.right), bottom: std.num.max(a.bottom, b.bottom), ink: a.ink + b.ink }
+                    let _ = try result.swap_remove(j)
+                    merged = true
+                } else { j += 1 }
+            }
+            i += 1
+        }
+    }
+    result
+}
+
+// How far a page is turned, in degrees clockwise. `point` is how many pixels make one point.
+@export("weaver_skew")
+pub fn page_skew(pixels: [u8], width: u64, height: u64, point: f64) -> f64 {
+    if width < 50 || height < 50 || pixels.len() != width * height || !(point > 0.5 && point < 20.0) { return 0.0 }
+    skew(Sheet { ink: ink_of(pixels, width, height, point), width, height, point })
+}
+
+// The parts of a page that is level. The answer holds six counts of 8 bytes each, then numbers of 8 bytes: level lines
+// and upright ones with their place and both ends, checkboxes as left, top, right, bottom and whether they are ticked, and
+// pictures and solid bars as left, top, right and bottom. Then come five numbers for every word: the left, top, right and bottom
+// of its ink, and 0 to leave it out, since it is part of a picture, or else how much ink it has.
+@export("weaver_trace")
+pub fn trace(pixels: [u8], width: u64, height: u64, point: f64, words: [Word], mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
+    count = 0
+    if width < 50 || height < 50 || pixels.len() != width * height || !(point > 0.5 && point < 20.0) { return .None }
+    let sheet = Sheet { ink: ink_of(pixels, width, height, point), width, height, point }
+    let boxes = checkboxes(sheet)
+    let bands = find_bands(mut sheet, pixels)
+    for b in boxes {
+        // A tick can stick out.
+        let out = if b.ink == 1 { point * 3.0 } else { 0.0 }
+        erase(mut sheet, b.left.to_f64() - 2.0, b.top.to_f64() - 2.0 - out, b.right.to_f64() + 6.0 + out, b.bottom.to_f64() + 6.0)
+    }
+    let (level, upright) = find_lines(sheet, words)
+    if level.len() + upright.len() > MAX_STROKES { return .None }
+    for s in level { erase(mut sheet, s.from.to_f64() - 2.0, s.low.to_f64() - 1.0, s.to.to_f64() + 2.0, s.high.to_f64() + 2.0) }
+    for s in upright { erase(mut sheet, s.low.to_f64() - 1.0, s.from.to_f64() - 2.0, s.high.to_f64() + 2.0, s.to.to_f64() + 2.0) }
+
+    let inks: Vec<Box> = []
+    for w in words {
+        // Boxes of words overlap those above and below.
+        let above = w.y
+        let below = w.y + w.height
+        for o in words {
+            if o.x > w.x + w.width || w.x > o.x + o.width { continue }
+            let apart = o.y + o.height / 2.0 - w.y - w.height / 2.0
+            if apart > w.height * 0.4 { below = std.f64.min(below, std.f64.max((o.y + w.y + w.height) / 2.0, w.y + w.height * 0.6)) }
+            if apart < w.height * -0.4 { above = std.f64.max(above, std.f64.min((o.y + o.height + w.y) / 2.0, w.y + w.height * 0.4)) }
+        }
+        let left = std.num.min(std.f64.max(w.x, 0.0).to_u64(), width)
+        let right = std.num.min(std.f64.max(w.x + w.width, 0.0).to_u64(), width)
+        let top = std.num.min(std.f64.max(above, 0.0).to_u64(), height)
+        let bottom = std.num.min(std.f64.max(below, 0.0).to_u64(), height)
+        let box = Box { left: right, top: bottom, right: left, bottom: top, ink: 0 }
+        for y in top..bottom {
+            let any: u64 = 0
+            for x in left..right {
+                if sheet.ink[y * width + x] == 0 { continue }
+                any += 1
+                box.left = std.num.min(box.left, x)
+                box.right = std.num.max(box.right, x + 1)
+            }
+            if any == 0 { continue }
+            box.ink += any
+            box.top = std.num.min(box.top, y)
+            box.bottom = y + 1
+        }
+        if box.ink == 0 { box = Box { left, top, right, bottom, ink: 1 } }
+        inks.push(box)
+    }
+    let pad = point * 1.2
+    for w in words { erase(mut sheet, w.x - pad, w.y - pad, w.x + w.width + pad, w.y + w.height + pad) }
+    let pictures = find_pictures(sheet)
+    // Words and lines inside a logo or a photo belong to it.
+    for p in pictures {
+        let area = ((p.right - p.left) * (p.bottom - p.top)).to_f64()
+        if p.ink.to_f64() < area * 0.08 || area > (width * height).to_f64() * 0.3 { continue }
+        for k in 0..words.len() {
+            let w = words[k]
+            if w.x > p.left.to_f64() && w.y > p.top.to_f64() && w.x + w.width < p.right.to_f64() && w.y + w.height < p.bottom.to_f64() && (p.bottom - p.top).to_f64() > w.height * 1.5 { inks[k].ink = 0 }
+        }
+        level.retain { s => !(s.at > p.top.to_f64() && s.at < p.bottom.to_f64() && s.from + 6 > p.left && s.to < p.right + 6) }
+        upright.retain { s => !(s.at > p.left.to_f64() && s.at < p.right.to_f64() && s.from + 6 > p.top && s.to < p.bottom + 6) }
+    }
+
+    let out = std.bytes.Bytes.new()
+    for number in [level.len(), upright.len(), boxes.len(), pictures.len(), bands.len(), words.len()] { out.push_u64_le(number) }
+    for list in [level.view_of(), upright.view_of()] {
+        for s in list { for part in [s.at, s.from.to_f64(), s.to.to_f64()] { out.push_u64_le(part.to_bits()) } }
+    }
+    for b in boxes { for part in [b.left, b.top, b.right, b.bottom, b.ink] { out.push_u64_le(part.to_f64().to_bits()) } }
+    for list in [pictures.view_of(), bands.view_of()] {
+        for b in list { for part in [b.left, b.top, b.right, b.bottom] { out.push_u64_le(part.to_f64().to_bits()) } }
+    }
+    for b in inks { for part in [b.left, b.top, b.right, b.bottom, b.ink] { out.push_u64_le(part.to_f64().to_bits()) } }
+    .Some(core.pdf.give(out, mut count))
+}
+
+fn paint(mut pixels: Vec<u8>, width: u64, left: u64, top: u64, right: u64, bottom: u64, shade: u8) {
+    for y in top..bottom { for x in left..right { pixels[y * width + x] = shade } }
+}
+
+fn frame(mut pixels: Vec<u8>, width: u64, left: u64, top: u64, right: u64, bottom: u64) {
+    paint(mut pixels, width, left, top, right, top + 2, 40)
+    paint(mut pixels, width, left, bottom - 2, right, bottom, 40)
+    paint(mut pixels, width, left, top, left + 2, bottom, 40)
+    paint(mut pixels, width, right - 2, top, right, bottom, 40)
+}
+
+test "lines, empty boxes, ticked boxes and bands are told apart" {
+    let width: u64 = 600
+    let height: u64 = 800
+    let pixels = Vec.filled(width * height, 245u8)
+    // A table of two cells, a grid of characters, two boxes, and a band with light words on it.
+    frame(mut pixels, width, 60, 100, 540, 200)
+    paint(mut pixels, width, 300, 100, 302, 200, 40)
+    for i in 0..6 { frame(mut pixels, width, 60 + i * 24, 300, 86 + i * 24, 326) }
+    frame(mut pixels, width, 60, 400, 82, 422)
+    frame(mut pixels, width, 60, 460, 82, 482)
+    for i in 0..12 { paint(mut pixels, width, 65 + i, 465 + i, 68 + i, 468 + i, 40) }
+    for i in 0..12 { paint(mut pixels, width, 76 - i, 465 + i, 79 - i, 468 + i, 40) }
+    paint(mut pixels, width, 60, 600, 540, 640, 90)
+    for i in 0..20 { paint(mut pixels, width, 80 + i * 10, 612, 84 + i * 10, 628, 250) }
+    let sheet = Sheet { ink: ink_of(pixels, width, height, 2.0), width, height, point: 2.0 }
+    let boxes = checkboxes(sheet)
+    let places = [b.top for b in boxes]
+    assert places == [400, 460]
+    assert boxes[0].top < 410 && boxes[0].ink == 0
+    assert boxes[1].top > 450 && boxes[1].ink == 1
+    let bands = find_bands(mut sheet, pixels)
+    assert bands.len() == 1
+    assert bands[0].left < 64 && bands[0].right > 536 && bands[0].top < 604 && bands[0].bottom > 636
+    // The words on the band are its ink now.
+    assert sheet.ink[620 * width + 82] == 1 && sheet.ink[620 * width + 87] == 0
+    let (level, upright) = find_lines(sheet, [])
+    let long = [s for s in level if s.to - s.from > 400]
+    assert long.len() == 2
+    assert (long[0].at - 101.0).abs() < 2.0 && (long[1].at - 199.0).abs() < 2.0
+    let tall = [s for s in upright if s.to - s.from > 90]
+    assert tall.len() == 3
+    assert (tall[1].at - 301.0).abs() < 2.0
+}
+
+test "a tilted page is measured" {
+    let width: u64 = 900
+    let height: u64 = 900
+    for tilt in [-0.03f64, 0.0, 0.02] {
+        let pixels = Vec.filled(width * height, 245u8)
+        for row in 0..12 {
+            for x in 100..800 {
+                if x % 14 > 8 { continue }
+                let y = (150.0 + row.to_f64() * 50.0 + (x.to_f64() - 450.0) * tilt).to_u64()
+                paint(mut pixels, width, x, y, x + 1, y + 12, 40)
+            }
+        }
+        let found = skew(Sheet { ink: ink_of(pixels, width, height, 2.0), width, height, point: 2.0 })
+        assert (found.abs() - tilt.abs() * 57.2958).abs() < 0.15
+        assert tilt == 0.0 || (found > 0.0) == (tilt > 0.0)
+    }
+}
+
+test "noise and wrong sizes do not stop the reading of a scan" {
+    let count: u64 = 0
+    let pixels: Vec<u8> = []
+    let seed: u64 = 11
+    for _ in 0..40000 {
+        seed = (seed * 1664525 + 1013904223) % 4294967296
+        pixels.push((seed >> 24).to_u8())
+    }
+    let words = [Word { x: -50.0, y: -50.0, width: 5000.0, height: 5000.0 }, Word { x: 9000.0, y: 9000.0, width: 5.0, height: 5.0 }, Word { x: 20.0, y: 20.0, width: 0.0, height: 0.0 }]
+    provide { core.pdf.Heap } {
+        assert trace(pixels, 200, 201, 2.0, words, mut count) is .None
+        assert trace(pixels, 200, 200, 0.0, words, mut count) is .None
+        let _ = trace(pixels, 200, 200, 2.0, words, mut count)
+        let _ = trace(pixels, 400, 100, 6.0, words, mut count)
+        let black = Vec.filled(40000, 0u8)
+        let _ = trace(black, 200, 200, 2.0, words, mut count)
+    }
+}

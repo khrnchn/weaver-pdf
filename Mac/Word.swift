@@ -4,11 +4,12 @@ import UniformTypeIdentifiers
 struct WordFile {
     var data: Data
     var pictured: Int       // Pages kept as a picture, because their text cannot be read.
+    var recognized: Int     // Pages whose text was read from a scan.
 
     // `pdf` is an exported file. `step` hears each page's index and returns false to stop.
     init(_ pdf: Data, step: (Int) -> Bool = { _ in true }) throws {
         guard let doc = PDFDocument(data: pdf), doc.pageCount > 0 else { throw FileProblem.verification }
-        var pages = Data(), sizes = [UInt64](), pictures = Data(), pictureSizes = [UInt64]()
+        var pages = Data(), sizes = [UInt64](), pictures = Data(), pictureSizes = [UInt64](), read = 0
         for i in 0..<doc.pageCount {
             guard step(i) else { throw CancellationError() }
             try autoreleasepool {
@@ -18,20 +19,29 @@ struct WordFile {
                 _ = page.annotations.count
                 guard let copy = page.copy() as? PDFPage else { throw FileProblem.verification }
                 single.insert(copy, at: 0)
-                guard let flat = single.dataRepresentation(options: [PDFDocumentWriteOption.burnInAnnotationsOption: true]) else { throw FileProblem.verification }
-                var count: UInt64 = 0
-                let bytes = flat.withUnsafeBytes { weaver_word_pictures($0.bindMemory(to: UInt8.self).baseAddress, $0.count, &count) }
-                guard blood_last_trap_code() == 0, let bytes else { throw FileProblem.verification }
-                let answer = Data(bytesNoCopy: bytes, count: Int(count), deallocator: .free)
+                guard var flat = single.dataRepresentation(options: [PDFDocumentWriteOption.burnInAnnotationsOption: true]) else { throw FileProblem.verification }
+                func drawings() throws -> Data {
+                    var count: UInt64 = 0
+                    let bytes = flat.withUnsafeBytes { weaver_word_pictures($0.bindMemory(to: UInt8.self).baseAddress, $0.count, &count) }
+                    guard blood_last_trap_code() == 0, let bytes else { throw FileProblem.verification }
+                    return Data(bytesNoCopy: bytes, count: Int(count), deallocator: .free)
+                }
+                var answer = try drawings()
+                if answer.withUnsafeBytes({ $0.load(fromByteOffset: 8, as: UInt64.self) }) == 1, let scan = PDFDocument(data: flat), let page = scan.page(at: 0),
+                   let made = try withExtendedLifetime(scan, { try page.rebuiltScan() }) {
+                    flat = made
+                    answer = try drawings()
+                    read += 1
+                }
                 let total = answer.withUnsafeBytes { Int($0.load(as: UInt64.self)) }
                 let areas = answer.withUnsafeBytes { raw in
                     (0..<total).map { n in
-                        let part = (0..<4).map { raw.loadUnaligned(fromByteOffset: 8 + n * 32 + $0 * 8, as: Double.self) }
+                        let part = (0..<4).map { raw.loadUnaligned(fromByteOffset: 16 + n * 32 + $0 * 8, as: Double.self) }
                         return CGRect(x: part[0], y: part[1], width: part[2], height: part[3])
                     }
                 }
                 if total > 0 {
-                    guard let rest = PDFDocument(data: Data(answer.dropFirst(8 + total * 32))), let drawn = rest.page(at: 0) else { throw FileProblem.verification }
+                    guard let rest = PDFDocument(data: Data(answer.dropFirst(16 + total * 32))), let drawn = rest.page(at: 0) else { throw FileProblem.verification }
                     for area in areas {
                         let picture = try withExtendedLifetime(rest) { try draw(drawn, area) }
                         pictures.append(picture)
@@ -52,6 +62,7 @@ struct WordFile {
         guard blood_last_trap_code() == 0, let bytes else { throw FileProblem.verification }
         data = Data(bytesNoCopy: bytes, count: Int(count), deallocator: .free)
         pictured = Int(whole)
+        recognized = read
     }
 
     func write(to url: URL) throws {
@@ -130,7 +141,10 @@ extension Reader {
         panel.nameFieldStringValue = title + ".docx"
         panel.message = "\(pages) page\(pages == 1 ? "" : "s"), \(Weaver.sizeLabel(file.data.count)). The layout is rebuilt, so check it against the PDF."
         if file.pictured > 0 {
-            panel.message += "\n\(file.pictured) page\(file.pictured == 1 ? " has" : "s have") no text Weaver can read, so \(file.pictured == 1 ? "it is" : "they are") kept as a picture. Try Read Scans first."
+            panel.message += "\n\(file.pictured) page\(file.pictured == 1 ? " has" : "s have") no text Weaver can read, so \(file.pictured == 1 ? "it is" : "they are") kept as a picture."
+        }
+        if file.recognized > 0 {
+            panel.message += "\n\(file.recognized) page\(file.recognized == 1 ? " was" : "s were") read from a scan. Check names and numbers, since some letters may be wrong."
         }
         if needsPassword { panel.message += "\nIt will open without a password." }
         if !notes.isEmpty { panel.message += "\n" + notes }
