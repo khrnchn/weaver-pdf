@@ -40,7 +40,7 @@ extension Reader {
         case .highlight, .note: return Self.palette[3]
         case .underline, .strikeout, .box: return Self.palette[1]
         case .pen: return Self.palette[5]
-        case .text, .signature, .check, .image, .redact: return Self.palette[0]
+        case .text, .signature, .check, .image, .redact, .palang: return Self.palette[0]
         }
     }
 
@@ -49,7 +49,7 @@ extension Reader {
     }
 
     func newMark(_ kind: Markup.Kind, rect: CGRect) -> Markup {
-        Markup(kind: kind, rect: rect, color: color(kind), size: size(kind), font: textFont)
+        Markup(kind: kind, rect: rect, color: color(kind), size: size(kind), font: kind == .palang ? Markup.palangFont : textFont)
     }
 
     // What the style bar describes: the text being typed, the picked mark, or the next mark.

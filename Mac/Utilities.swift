@@ -109,7 +109,7 @@ struct PDFOutput {
             }
             if compress || filter != nil {
                 guard source.rotation == page.rotation,
-                      source.annotations.filter({ $0.type != "Popup" }).count ==
+                      source.annotations.filter({ $0.type != "Popup" && !$0.isPalang }).count ==
                         page.annotations.filter({ $0.type != "Popup" }).count else { throw FileProblem.verification }
                 var before = source.string ?? "", after = page.string ?? ""
                 let kept = before.withUTF8 { old in after.withUTF8 { weaver_kept_text(old.baseAddress, old.count, $0.baseAddress, $0.count) } }

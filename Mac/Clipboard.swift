@@ -13,7 +13,7 @@ extension Markup {
         var result = self
         let turn = ((new - old) % 360 + 360) % 360
         guard turn != 0 else { return result }
-        if kind == .text || picture != nil { result.turn = (self.turn + turn) % 360 }
+        if kind == .text || kind == .palang || picture != nil { result.turn = (self.turn + turn) % 360 }
         result.strokes = strokes.map { stroke in
             var stroke = stroke
             stroke.withUnsafeMutableBytes { _ = weaver_turn($0.baseAddress?.assumingMemoryBound(to: Double.self), $0.count / 8, Int32(turn)) }

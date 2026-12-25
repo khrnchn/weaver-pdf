@@ -9,7 +9,7 @@ extension Reader {
         // The copy has no password, so a document that needs one is never left on disk this way.
         guard window.isDocumentEdited, !needsPassword, let source else { clearDraft(); return }
         // Build from the plan. The page on screen is missing whatever is open for editing.
-        guard plan.revision != draftRevision, let safe = plan.redacted(source), let data = safe.render(source)?.exportData(originals: safe.originals(in: source)) else { return }
+        guard plan.revision != draftRevision, let safe = plan.redacted(source), let data = safe.render(source)?.exportData(originals: safe.originals(in: source), editable: true) else { return }
         draftRevision = plan.revision
         let folder = draftFolder, target = folder.appendingPathComponent(name)
         var root = recoveryFolder
@@ -53,8 +53,11 @@ extension Reader {
     func recover(_ draft: URL) -> Bool {
         // Read it all now, since the file is about to go.
         guard let data = try? Data(contentsOf: draft), let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount > 0 else { return false }
+        let marks = pdf.takePalangs()
         load(pdf, draft)
         guard source === pdf else { return false }
+        plan.marks = marks
+        plan.pages.indices.forEach(sync)
         cleanRevision = UUID()
         window.isDocumentEdited = true
         saveDraft()

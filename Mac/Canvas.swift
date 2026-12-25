@@ -1,7 +1,7 @@
 import PDFKit
 
 enum Tool {
-    case select, text, edit, highlight, underline, strikeout, note, pen, arrow, line, box, sign, tick, cross, date, redact
+    case select, text, edit, highlight, underline, strikeout, note, pen, arrow, line, box, sign, tick, cross, date, redact, palang
 
     var kind: Markup.Kind? {
         switch self {
@@ -14,6 +14,7 @@ enum Tool {
         case .pen, .arrow, .line: return .pen
         case .box: return .box
         case .redact: return .redact
+        case .palang: return .palang
         case .sign: return .signature
         case .tick, .cross: return .check
         }
@@ -30,6 +31,7 @@ enum Tool {
         case .arrow: return "Drag to where it points · Shift keeps it straight"
         case .line: return "Drag a line · Shift keeps it straight"
         case .box: return "Drag a rectangle"
+        case .palang: return "Drag over the card, or click it"
         case .redact: return "Drag over what to remove · Esc when done"
         case .tick, .cross: return "Click a box · Esc when done"
         case .date: return "Click a line or box for today’s date"
@@ -227,6 +229,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
             // An unfilled rectangle should not block the page content inside it.
             if type == "Square", item.interiorColor == nil, picked.flatMap(annotation) !== item,
                item.bounds.insetBy(dx: 6 / scaleFactor, dy: 6 / scaleFactor).contains(p) { continue }
+            if let mark = (item as? MarkAnnotation)?.mark, mark.kind == .palang, picked.flatMap(annotation) !== item, !mark.palangHolds(p, slack: slack) { continue }
             if let mark = (item as? MarkAnnotation)?.mark { return Pick(row: row, target: .mark(mark.id)) }
             guard textMarks || ["Text", "FreeText", "Ink", "Square", "Circle", "Stamp"].contains(type),
                   let i = position(of: item, row: row, page: page) else { continue }
@@ -301,7 +304,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         switch reader.tool {
         case .select: break
         case .highlight, .underline, .strikeout: trackText(event, from: point)
-        case .text, .box, .redact: drag = .band(page, point)
+        case .text, .box, .redact, .palang: drag = .band(page, point)
         case .pen, .arrow, .line: drag = .ink(page, [convert(point, to: page)])
         case .edit: retype(at: point, on: page)
         case .note: addNote(at: point, on: page)
@@ -421,6 +424,13 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
                 var mark = reader.newMark(reader.tool.kind!, rect: convert(frame, to: page))
                 mark.rect = mark.rect.intersection(page.bounds(for: .cropBox))
                 reader.insert(mark, row: document!.index(for: page), pick: mark.kind == .box)
+            } else if reader.tool == .palang {
+                let crop = page.bounds(for: .cropBox), turn = (page.rotation % 360 + 360) % 360, p = convert(start, to: page)
+                var mark = reader.newMark(.palang, rect: dragged ? convert(frame, to: page).intersection(crop) : CGRect(weaver_card(p.x, p.y, core_Cell(crop), Int32(turn))))
+                guard blood_last_trap_code() == 0 else { return }
+                mark.turn = turn
+                mark.text = reader.purpose
+                reader.insert(mark, row: document!.index(for: page))
             } else { addText(dragged ? frame : nil, at: start, on: page) }
         case let .ink(page, drawn):
             guard drawn.count > 1 else { return }
@@ -669,6 +679,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     func editPicked() {
         guard let picked, let reader else { return }
         if let mark = reader.mark(picked) {
+            if mark.kind == .palang { reader.editPalang(picked, mark); return }
             guard mark.kind == .text || mark.kind == .note else { return }
             begin(Session(mark: mark, row: picked.row, original: mark))
         } else if let item = annotation(for: picked), ["Text", "FreeText"].contains(item.type ?? "") {

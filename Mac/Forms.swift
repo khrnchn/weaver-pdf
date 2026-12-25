@@ -70,8 +70,8 @@ extension PDFDocument {
         return rows.prefix(Int(count)).map { widgets[Int($0)].fieldName ?? "" }
     }
 
-    // `originals` holds the untouched page behind each page.
-    func exportData(_ options: [PDFDocumentWriteOption: Any] = [:], originals: [PDFPage] = []) -> Data? {
+    // `originals` holds the untouched page behind each page. Cross-marks become part of the page unless `editable`.
+    func exportData(_ options: [PDFDocumentWriteOption: Any] = [:], originals: [PDFPage] = [], editable: Bool = false) -> Data? {
         // Until its page is redrawn, a redaction only covers. Never let one out like that.
         guard redactedPages.isEmpty else { return nil }
         let pages = (0..<pageCount).map { page(at: $0)! }
@@ -82,9 +82,23 @@ extension PDFDocument {
             let room = shared.map { ($0, $0.widgetStringValue, $0.maximumLength > 0 ? $0.maximumLength : Int.max) }.sorted { $0.2 < $1.2 }
             for (widget, value, _) in room where value != nil { widget.widgetStringValue = value }
         }
-        guard let data = dataRepresentation(options: options) else { return nil }
-        // Text boxes need a rewrite too: PDFKit leaves out the length of the fonts they embed.
-        guard !widgets.isEmpty || pages.contains(where: { $0.annotations.contains { $0.type == "FreeText" } }) else { return data }
+        guard var data = dataRepresentation(options: options) else { return nil }
+        let crossed = pages.map { $0.annotations.filter(\.isPalang).count }.reduce(0, +)
+        if crossed > 0, !editable {
+            if isEncrypted {
+                // A file that opens without a password can still be encrypted. A document made of copied pages is not.
+                // Copied annotations lose the entries Weaver adds, so make the marks again.
+                guard let same = PDFDocument(data: data) else { return nil }
+                var plan = Plan(count: pageCount)
+                plan.marks = same.takePalangs()
+                guard let plain = plan.render(same)?.dataRepresentation(options: options) else { return nil }
+                data = plain
+            }
+            guard let burned = burnPalangs(data, count: crossed) else { return nil }
+            data = burned
+        }
+        // Drawn text needs a rewrite too: PDFKit leaves out the length of the fonts it embeds.
+        guard !widgets.isEmpty || crossed > 0 || pages.contains(where: { $0.annotations.contains { $0.type == "FreeText" } }) else { return data }
         let (fields, text) = described(widgets.filter { $0.1.widgetFieldType == .button })
         var singles = [UInt8](), sizes = [UInt64](repeating: 0, count: pageCount)
         for gathered in [false, true] {

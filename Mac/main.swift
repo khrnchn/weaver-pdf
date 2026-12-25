@@ -68,6 +68,7 @@ final class Reader: NSObject, NSWindowDelegate {
     var sizes = [Markup.Kind: CGFloat]()
     var textFont = "Helvetica"
     var signature: Signature?      // The one about to be placed.
+    var purpose = ""               // What the next cross-mark says.
     // Why a text edit became a cover instead of changing the page.
     var coverReasons = [UUID: String]()
     var showRail = true
@@ -134,7 +135,7 @@ final class Reader: NSObject, NSWindowDelegate {
                                        #selector(strikeout): .strikeout, #selector(note): .note, #selector(penTool): .pen,
                                        #selector(boxTool): .box, #selector(sign): .sign, #selector(tick): .tick,
                                        #selector(cross): .cross, #selector(dateTool): .date, #selector(redact): .redact,
-                                       #selector(arrowTool): .arrow, #selector(lineTool): .line]
+                                       #selector(arrowTool): .arrow, #selector(lineTool): .line, #selector(palangTool): .palang]
         let modes: [Selector: Bool] = [#selector(toggleRail): showRail, #selector(find): finding,
                                        #selector(fit): fitMode == .page, #selector(fitWidth): fitMode == .width]
         for (action, button) in buttons {

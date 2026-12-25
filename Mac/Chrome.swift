@@ -197,7 +197,7 @@ enum Tab: Int, CaseIterable {
                             #selector(Reader.printPages)]
         case .comment: return [#selector(Reader.selectTool), nil, #selector(Reader.highlight), #selector(Reader.underline),
                                #selector(Reader.strikeout), #selector(Reader.note), #selector(Reader.penTool),
-                               #selector(Reader.arrowTool), #selector(Reader.boxTool), nil, #selector(Reader.textTool), #selector(Reader.tick),
+                               #selector(Reader.arrowTool), #selector(Reader.boxTool), #selector(Reader.palangTool), nil, #selector(Reader.textTool), #selector(Reader.tick),
                                #selector(Reader.cross), #selector(Reader.dateTool), #selector(Reader.sign)]
         case .pages: return [#selector(Reader.rotate), #selector(Reader.earlier), #selector(Reader.later),
                              #selector(Reader.removePage), nil, #selector(Reader.addBlank), #selector(Reader.combine), #selector(Reader.extract),
@@ -315,6 +315,7 @@ extension Reader {
         tool("Draw", "pencil.tip", #selector(penTool), "Draw freehand (⇧⌘D)")
         tool("Arrow", "arrow.up.right", #selector(arrowTool), "Point at something. Hold Shift to keep it straight.")
         tool("Rectangle", "rectangle", #selector(boxTool), "Draw a rectangle")
+        tool("Palang", "person.text.rectangle", #selector(palangTool), "Cross-mark a copy of an IC, and write what it is for")
         tool("Signature", "signature", #selector(sign), "Draw, type or photograph a signature, then place it")
         tool("Add PDFs", "doc.on.doc.fill", #selector(combine), "Append PDFs to this one (⇧⌘O)")
         tool("Image", "photo", #selector(addImage), "Add an image to this page. You can also paste or drop one.")
