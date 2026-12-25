@@ -1,0 +1,308 @@
+namespace core.unlock
+
+// Reads files that are encrypted with the standard security handler (ISO 32000-2, 7.6), and encrypts them again with
+// the same key, so that what the file allows and both of its passwords stay as they were.
+
+@derive(Copy, Eq)
+enum Method { Plain, Rc4, Aes }
+
+pub struct Guard {
+    key: Vec<u8>
+    strings: Method = .Plain
+    streams: Method = .Plain
+    // Version 5 uses the file key as it is. Before that, every object has its own.
+    whole: bool = false
+    metadata: bool = true
+    // The object that says how the file is encrypted, or 0. It is never encrypted itself.
+    number: u64 = 0
+}
+
+const PADDING: [u8; 32] = [0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
+    0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A]
+
+fn md5(data: [u8]) -> Vec<u8> needs { core.lock.Cipher } {
+    let out = Vec.filled(16, 0u8)
+    let _ = core.lock.Cipher.md5(data, data.len().to_u32(), mut out)
+    out
+}
+
+fn rc4(key: [u8], data: [u8]) -> Vec<u8> needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
+    let out = Vec.filled(data.len(), 0u8)
+    if data.len() == 0 { return out }
+    let moved: [u64; 1] = [0]
+    let status = core.lock.Cipher.crypt(0, 4, 0, key, key.len(), core.lock.ZERO, data, data.len(), mut out, data.len(), mut moved)
+    if status != 0 || moved[0] != data.len() { fail core.pdf.TextProblem { reason: core.pdf.STRUCTURE } }
+    out
+}
+
+fn aes(key: [u8], iv: [u8], data: [u8], padded: bool) -> Vec<u8> needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
+    let out = Vec.filled(data.len(), 0u8)
+    let moved: [u64; 1] = [0]
+    let status = core.lock.Cipher.crypt(1, 0, if padded { 1 } else { 0 }, key, key.len(), iv, data, data.len(), mut out, data.len(), mut moved)
+    if status != 0 || moved[0] > data.len() { fail core.pdf.TextProblem { reason: core.pdf.STRUCTURE } }
+    out.truncate(moved[0])
+    out
+}
+
+fn text_of(file: core.pdf.File, dict: core.pdf.Node, key: str) -> Vec<u8> {
+    if file.resolve(file.get(dict, key)) is .String(span) { file.view(span).to_vec() } else { [] }
+}
+
+fn method(file: core.pdf.File, dict: core.pdf.Node, key: str) -> Method fails { core.pdf.TextProblem } {
+    let name = file.resolve(file.get(dict, key))
+    if name is .None || file.is_name(name, "Identity") { return .Plain }
+    let filters = file.resolve(file.get(dict, "CF"))
+    if name is .Name(span) {
+        let way = file.resolve(file.get(file.resolve(file.get(filters, file.view(span))), "CFM"))
+        if file.is_name(way, "None") { return .Plain }
+        if file.is_name(way, "V2") { return .Rc4 }
+        if file.is_name(way, "AESV2") || file.is_name(way, "AESV3") { return .Aes }
+    }
+    fail core.pdf.TextProblem { reason: core.pdf.STRUCTURE }
+}
+
+// Decrypt the whole file in place. Nothing when it is not encrypted. Fails when the password does not fit.
+pub fn open(mut file: core.pdf.File, password: [u8]) -> Option<Guard> needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
+    let problem = core.pdf.TextProblem { reason: core.pdf.STRUCTURE }
+    let entry = file.get(file.trailer, "Encrypt")
+    if entry is .None { return .None }
+    let dict = file.resolve(entry)
+    if !file.is_name(file.resolve(file.get(dict, "Filter")), "Standard") { fail problem }
+    let version = core.pdf.whole(file.resolve(file.get(dict, "V"))) ?? 0
+    let revision = core.pdf.whole(file.resolve(file.get(dict, "R"))) ?? 0
+    let owner = text_of(file, dict, "O")
+    let user = text_of(file, dict, "U")
+    let guard = Guard { key: [] }
+    if entry is .Ref(number) { guard.number = number }
+    if file.is_word(file.resolve(file.get(dict, "EncryptMetadata")), "false") { guard.metadata = false }
+    if version >= 4 {
+        guard.strings = method(file, dict, "StrF")?
+        guard.streams = method(file, dict, "StmF")?
+    } else {
+        guard.strings = .Rc4
+        guard.streams = .Rc4
+    }
+    if version == 5 {
+        let wrapped = text_of(file, dict, "UE")
+        if owner.len() < 48 || user.len() < 48 || wrapped.len() < 32 || revision != 5 && revision != 6 { fail problem }
+        guard.whole = true
+        for checking in [true, false] {
+            let salt = if checking { user[32..40] } else { user[40..48] }
+            let hashed: Vec<u8> = []
+            if revision == 6 { hashed = core.lock.hash(password, salt, "")? } else {
+                let both = std.bytes.Bytes.new()
+                both.push_bytes(password)
+                both.push_bytes(salt)
+                hashed = std.crypto.sha256(both.view_of()).to_vec()
+            }
+            if checking {
+                if !std.bytes.eq(hashed, user[..32]) { fail problem }
+            } else { guard.key = aes(hashed, core.lock.ZERO, wrapped[..32], false)? }
+        }
+    } else {
+        let bits = if version == 1 { 40 } else if version == 4 { 128 } else { core.pdf.whole(file.resolve(file.get(dict, "Length"))) ?? 40 }
+        if version == 0 || version == 3 || version > 5 || revision < 2 || revision > 4 { fail problem }
+        if bits < 40 || bits > 128 || bits % 8 != 0 || owner.len() < 32 || user.len() < 16 { fail problem }
+        let size = if revision == 2 { 5 } else { bits / 8 }
+        let .Number(allowed) = file.resolve(file.get(dict, "P")) else { fail problem }
+        if !(allowed > -4294967296.0 && allowed < 4294967296.0) { fail problem }
+        let ids = file.list(file.resolve(file.get(file.trailer, "ID")))
+        let id: Vec<u8> = []
+        if ids.len() > 0 && file.resolve(ids[0]) is .String(span) { id = file.view(span).to_vec() }
+
+        let padded = std.bytes.Bytes.new()
+        padded.push_bytes(password[..std.num.min(password.len(), 32)])
+        padded.push_bytes(PADDING[..(32 - padded.len())])
+        let seed = std.bytes.Bytes.new()
+        seed.push_bytes(padded.view_of())
+        seed.push_bytes(owner[..32])
+        seed.push_u32_le((if allowed < 0.0 { allowed + 4294967296.0 } else { allowed }).to_u64().to_u32())
+        seed.push_bytes(id)
+        if revision == 4 && !guard.metadata { seed.push_u32_le(0xFFFF_FFFF) }
+        let key = md5(seed.view_of())
+        if revision > 2 { for _ in 0..50 { key = md5(key[..size]) } }
+        key.truncate(size)
+        // The file keeps something only this key can make, to tell a wrong password.
+        let check: Vec<u8> = []
+        if revision == 2 { check = rc4(key, PADDING)? } else {
+            let start = std.bytes.Bytes.new()
+            start.push_bytes(PADDING)
+            start.push_bytes(id)
+            check = md5(start.view_of())
+            for round in 0..20 {
+                let turned: Vec<u8> = [byte ^ round.to_u8() for byte in key]
+                check = rc4(turned, check)?
+            }
+        }
+        if !std.bytes.eq(check[..16], user[..16]) { fail problem }
+        guard.key = key
+    }
+    crypt(mut file, guard, true)?
+    .Some(guard)
+}
+
+// Encrypt the file again. Objects added since `open` are included.
+pub fn close(mut file: core.pdf.File, guard: Guard) needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
+    crypt(mut file, guard, false)?
+}
+
+fn crypt(mut file: core.pdf.File, guard: Guard, opening: bool) needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
+    // Vectors come from everything in the file, so they only repeat when all of it does.
+    let all: Vec<u8> = if opening { [] } else { std.crypto.sha256(file.bytes).to_vec() }
+    let seed = std.crypto.hmac_sha256(guard.key, all)
+    let secret = core.lock.Secret { key: guard.key, seed }
+    for i in 0..file.objects.len() {
+        let object = file.objects[i]
+        if object.number == guard.number && object.number > 0 { continue }
+        let keys: Vec<Vec<u8>> = []
+        for way in [guard.strings, guard.streams] {
+            if guard.whole || way == .Plain {
+                keys.push(guard.key.clone())
+                continue
+            }
+            // PDFKit saves every object as its first generation.
+            let seed = std.bytes.Bytes.new()
+            seed.push_bytes(guard.key)
+            seed.push_bytes([(object.number % 256).to_u8(), (object.number / 256 % 256).to_u8(), (object.number / 65536 % 256).to_u8(), 0, 0])
+            if way == .Aes { seed.push_str("sAlT") }
+            let key = md5(seed.view_of())
+            key.truncate(std.num.min(guard.key.len() + 5, 16))
+            keys.push(key)
+        }
+        if guard.strings != .Plain { file.objects[i].head = strings(mut file, mut secret, object.head, guard.strings, keys[0], opening)? }
+        let .Some(stream) = object.stream else { continue }
+        if guard.streams == .Plain || !guard.metadata && file.is_name(file.get(object.head, "Type"), "Metadata") { continue }
+        // A stream with its own crypt filter follows other rules.
+        let filter = file.resolve(file.get(object.head, "Filter"))
+        if file.is_name(filter, "Crypt") { fail core.pdf.TextProblem { reason: core.pdf.STRUCTURE } }
+        for item in file.list(filter) { if file.is_name(file.resolve(item), "Crypt") { fail core.pdf.TextProblem { reason: core.pdf.STRUCTURE } } }
+        let data = file.view(stream).to_vec()
+        file.objects[i].stream = .Some(file.text(changed(mut secret, data, guard.streams, keys[1], opening)?))
+    }
+}
+
+fn changed(mut secret: core.lock.Secret, data: [u8], way: Method, key: [u8], opening: bool) -> Vec<u8> needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
+    if way == .Rc4 { return rc4(key, data)? }
+    if !opening {
+        let out = std.bytes.Bytes.new()
+        let iv = secret.fresh()
+        out.push_bytes(iv)
+        core.lock.encrypt(mut out, key, iv, data, true)?
+        return out.view_of().to_vec()
+    }
+    if data.len() < 32 { return [] }
+    aes(key, data[..16], data[16..], true)?
+}
+
+fn strings(mut file: core.pdf.File, mut secret: core.lock.Secret, node: core.pdf.Node, way: Method, key: [u8], opening: bool) -> core.pdf.Node needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
+    match node {
+        .String(span) => {
+            let data = file.view(span).to_vec()
+            .String(file.text(changed(mut secret, data, way, key, opening)?))
+        },
+        .Array(_) => {
+            let items = file.list(node).to_vec()
+            for i in 0..items.len() { items[i] = strings(mut file, mut secret, items[i], way, key, opening)? }
+            file.array(items)
+        },
+        .Dict(_) => {
+            let pairs = file.pairs(node).to_vec()
+            for i in 0..pairs.len() { pairs[i].value = strings(mut file, mut secret, pairs[i].value, way, key, opening)? }
+            file.dict(mut pairs)
+        },
+        _ => node,
+    }
+}
+
+// Two files from macOS with the title "secret title" in object 6. The user password is "user".
+priv fn sealed(entries: str, id: str, title: str) -> str {
+    core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]>>", "<</Type/Page/Contents 4 0 R>>", "<</Length 0>>\nstream\n\nendstream", "null", "<</Title<$title>>>",
+        "<</Filter/Standard/O<0ba3835f88f90388e74e54584125ce142be0de24c6b0d37746e075b891756671>$entries>>"], "<</Root 1 0 R/Info 6 0 R/Encrypt 7 0 R/ID[<$id><$id>]>>")
+}
+
+priv const AES: [str; 3] = ["/V 4/R 4/Length 128/P -532/CF<</StdCF<</CFM/AESV2>>>>/StmF/StdCF/StrF/StdCF/U<e1a829337294977a48e2cbe64c64d1f700000000000000000000000000000000>",
+    "9bff4b64cf4ca817d2d0d6cae4afb1a6", "a50359832ac7e29b2f48c0ffe7bbfe92465d0d81e226bd14817c9619f2f98df3"]
+priv const RC4: [str; 3] = ["/V 2/R 3/Length 128/P -4/U<a77c62d02a2f6f305c7e51cd768326bc00000000000000000000000000000000>",
+    "bbc8760c6cd9a09c97fef740a5b57358", "2bee07326700aeb53bf8f887"]
+
+test "files from macOS open with their password only" {
+    provide { core.lock.Cipher } {
+        for newer in [true, false] {
+            let entries = if newer { AES[0] } else { RC4[0] }
+            let id = if newer { AES[1] } else { RC4[1] }
+            let title = if newer { AES[2] } else { RC4[2] }
+            let file = core.pdf.parse(sealed(entries, id, title))?
+            assert open(mut file, "user")? is .Some(_)
+            assert text_of(file, file.head(6), "Title") == b"secret title"
+            for wrong in ["", "User", "owner"] {
+                let other = core.pdf.parse(sealed(entries, id, title))?
+                assert (try open(mut other, wrong)).is_err()
+            }
+            // Signed and unsigned forms of the same permissions are the same key.
+            let same = core.pdf.parse(sealed(entries.replace("-4", "4294967292").replace("-532", "4294966764"), id, title))?
+            assert open(mut same, "user")? is .Some(_)
+        }
+    }
+}
+
+test "changes go back under the same key" {
+    provide { core.lock.Cipher } {
+        for newer in [true, false] {
+            let entries = if newer { AES[0] } else { RC4[0] }
+            let id = if newer { AES[1] } else { RC4[1] }
+            let title = if newer { AES[2] } else { RC4[2] }
+            let file = core.pdf.parse(sealed(entries, id, title))?
+            let .Some(guard) = open(mut file, "user")? else { fail core.pdf.TextProblem { reason: "not encrypted" } }
+            let word = file.text("new words")
+            file.put(6, file.set(file.head(6), "Subject", .String(word)))
+            let content = file.text("0 0 m")
+            file.objects.push(core.pdf.Object { number: 300, head: core.pdf.Node.Dict(core.pdf.Span { start: 0, len: 0 }), stream: .Some(content) })
+            close(mut file, guard)?
+            let out = file.data()
+            for text in ["new words", "0 0 m", "secret"] { assert std.bytes.find(out.view_of(), 0, out.len(), text) == out.len() }
+            let again = core.pdf.parse(out.view_of())?
+            assert open(mut again, "user")? is .Some(_)
+            assert text_of(again, again.head(6), "Subject") == b"new words" && text_of(again, again.head(6), "Title") == b"secret title"
+            assert again.unpacked(.Ref(300))? == b"0 0 m"
+        }
+    }
+}
+
+test "the newest encryption works too" {
+    provide { core.lock.Cipher } {
+        let key: Vec<u8> = [(i * 7).to_u8() for i in 0..32]
+        let secret = core.lock.Secret { key, seed: key }
+        let (u, ue) = core.lock.password_entries(mut secret, "", "")?
+        let entries = std.bytes.Bytes.new()
+        entries.push_str("<</Filter/Standard/V 5/R 6/P -4/CF<</StdCF<</CFM/AESV3>>>>/StmF/StdCF/StrF/StdCF")
+        for (name, value) in [("U", u.view_of()), ("UE", ue.view_of()), ("O", u.view_of())] { core.lock.push_hex_string(mut entries, name, value) }
+        entries.push_str(">>")
+        let file = core.pdf.parse(core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]>>", "<</Type/Page>>",
+            "<</Title(plain title)/Kept[(a)<</B(b)>>]>>", entries.to_str()?], "<</Root 1 0 R/Encrypt 5 0 R>>"))?
+        close(mut file, Guard { key, strings: .Aes, streams: .Aes, whole: true, number: 5 })?
+        let again = core.pdf.parse(file.data().view_of())?
+        assert open(mut again, "")? is .Some(_)
+        assert text_of(again, again.head(4), "Title") == b"plain title"
+        let other = core.pdf.parse(file.data().view_of())?
+        assert (try open(mut other, "x")).is_err()
+    }
+}
+
+test "no damage to the encryption makes opening trap" {
+    provide { core.lock.Cipher } {
+        let good = std.bytes.of_str(sealed(AES[0], AES[1], AES[2]))
+        let survived: u64 = 0
+        for at in std.bytes.rfind(good, "/Filter").get()?..good.len() {
+            for byte in b"(<[>]/%19 \xFF" {
+                let bad = good.clone()
+                bad[at] = byte
+                let opened = try {
+                    let file = core.pdf.parse(bad)?
+                    open(mut file, "user")? is .Some(_)
+                } catch { core.pdf.TextProblem { .. } => false }
+                if opened { survived += 1 }
+            }
+        }
+        assert survived > 0
+    }
+}

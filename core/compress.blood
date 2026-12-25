@@ -131,9 +131,11 @@ fn plain_name(file: core.pdf.File, font: core.pdf.Node) -> [u8] {
 // Quartz merges subsets of one font, but keeps the text map of only one, and it writes ranges across a multiple of
 // 256, which its own reader skips. Pages look the same and their text can no longer be searched or copied.
 // So collect the maps from before and write each merged font's map again, one code at a time.
-fn restore_text(before: [u8], after: [u8]) -> std.bytes.Bytes fails { core.pdf.TextProblem } {
+fn restore_text(before: [u8], after: [u8]) -> std.bytes.Bytes needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
     let old = core.pdf.parse(before)?
     let new = core.pdf.parse(after)?
+    let _ = core.unlock.open(mut old, "")?
+    let guard = core.unlock.open(mut new, "")?
     let none = core.pdf.Span { start: 0, len: 0 }
     // Thousands of fonts could share one large map, so stop at a limit.
     let spent: u64 = 0
@@ -204,12 +206,13 @@ fn restore_text(before: [u8], after: [u8]) -> std.bytes.Bytes fails { core.pdf.T
         let mapped = new.set(node, "ToUnicode", .Ref(number))
         new.objects[i].head = mapped
     }
+    if guard is .Some(guard) { core.unlock.close(mut new, guard)? }
     new.data()
 }
 
 // Return the filtered file with its text readable again, which the caller frees, or null when it cannot be read.
 @export("weaver_restore_text")
-pub fn restored(before: [u8], after: [u8], mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
+pub fn restored(before: [u8], after: [u8], mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap, core.lock.Cipher } {
     count = 0
     let file = restore_text(before, after) catch { core.pdf.TextProblem { .. } => return .None }
     .Some(core.pdf.give(file.view_of(), mut count))
@@ -363,33 +366,37 @@ priv fn meaning(data: [u8], code: u64) -> str fails { core.pdf.TextProblem } {
 }
 
 test "merged fonts get the text of every subset back" {
-    let before = fonts([
-        ("ABCDEF+Lato", "1 beginbfchar <0001> <0041> endbfchar"),
-        ("GHIJKL+Lato", "2 beginbfrange <0001> <0002> <0041> <0005> <0006> [<00660069> <D83DDE00>] endbfrange"),
-        // Another font of that name, and one of another name.
-        ("MNOPQR+Lato", "2 beginbfchar <0001> <0058> <0007> <0059> endbfchar"),
-        ("STUVWX+Arial", "1 beginbfchar <0008> <005A> endbfchar"),
-    ])
-    let after = fonts([("AAAAAB+Lato", "2 beginbfrange <0001> <0001> <0041> <00FF> <0100> <53C9> endbfrange")])
-    let kept = restore_text(before, after)?
-    let expected: Vec<(u64, str)> = [(1, "A"), (2, "B"), (5, "fi"), (6, "\u{1F600}"), (7, ""), (8, ""), (0xFF, "\u{53C9}"), (0x100, "\u{53CA}")]
-    for pair in expected { assert meaning(kept.view_of(), pair.0)? == pair.1 }
-    // Its reader skips a range across a multiple of 256, so none is left.
-    let file = core.pdf.parse(kept.view_of())?
-    let map = file.decoded(file.get(file.objects[1].head, "ToUnicode"))?
-    assert std.bytes.rfind(file.view(map), "beginbfrange").is_none()
+    provide { core.lock.Cipher } {
+        let before = fonts([
+            ("ABCDEF+Lato", "1 beginbfchar <0001> <0041> endbfchar"),
+            ("GHIJKL+Lato", "2 beginbfrange <0001> <0002> <0041> <0005> <0006> [<00660069> <D83DDE00>] endbfrange"),
+            // Another font of that name, and one of another name.
+            ("MNOPQR+Lato", "2 beginbfchar <0001> <0058> <0007> <0059> endbfchar"),
+            ("STUVWX+Arial", "1 beginbfchar <0008> <005A> endbfchar"),
+        ])
+        let after = fonts([("AAAAAB+Lato", "2 beginbfrange <0001> <0001> <0041> <00FF> <0100> <53C9> endbfrange")])
+        let kept = restore_text(before, after)?
+        let expected: Vec<(u64, str)> = [(1, "A"), (2, "B"), (5, "fi"), (6, "\u{1F600}"), (7, ""), (8, ""), (0xFF, "\u{53C9}"), (0x100, "\u{53CA}")]
+        for pair in expected { assert meaning(kept.view_of(), pair.0)? == pair.1 }
+        // Its reader skips a range across a multiple of 256, so none is left.
+        let file = core.pdf.parse(kept.view_of())?
+        let map = file.decoded(file.get(file.objects[1].head, "ToUnicode"))?
+        assert std.bytes.rfind(file.view(map), "beginbfrange").is_none()
+    }
 }
 
 test "subsets that disagree on a code leave it out, and huge maps are refused" {
-    let before = fonts([("ABCDEF+Lato", "1 beginbfchar <0002> <0042> endbfchar"), ("GHIJKL+Lato", "1 beginbfchar <0002> <0043> endbfchar"),
-        ("MNOPQR+Lato", "2 beginbfchar <0001> <0009> <0003> <0044> endbfchar")])
-    let after = fonts([("AAAAAB+Lato", "1 beginbfchar <0001> <0020> endbfchar")])
-    let kept = restore_text(before, after)?
-    assert meaning(kept.view_of(), 1)? == " " && meaning(kept.view_of(), 2)? == "" && meaning(kept.view_of(), 3)? == "D"
-    let heavy = [("Lato", "1 beginbfrange <0000> <FFFF> <0000> endbfrange") for _ in 0..40]
-    assert (try restore_text(fonts(heavy), after)).is_err()
-    let count: u64 = 5
-    provide { core.pdf.Heap } { assert restored(before, "not a file", mut count).is_none() && count == 0 }
+    provide { core.lock.Cipher } {
+        let before = fonts([("ABCDEF+Lato", "1 beginbfchar <0002> <0042> endbfchar"), ("GHIJKL+Lato", "1 beginbfchar <0002> <0043> endbfchar"),
+            ("MNOPQR+Lato", "2 beginbfchar <0001> <0009> <0003> <0044> endbfchar")])
+        let after = fonts([("AAAAAB+Lato", "1 beginbfchar <0001> <0020> endbfchar")])
+        let kept = restore_text(before, after)?
+        assert meaning(kept.view_of(), 1)? == " " && meaning(kept.view_of(), 2)? == "" && meaning(kept.view_of(), 3)? == "D"
+        let heavy = [("Lato", "1 beginbfrange <0000> <FFFF> <0000> endbfrange") for _ in 0..40]
+        assert (try restore_text(fonts(heavy), after)).is_err()
+        let count: u64 = 5
+        provide { core.pdf.Heap } { assert restored(before, "not a file", mut count).is_none() && count == 0 }
+    }
 }
 
 test "gentle settings first, then the smallest size" {

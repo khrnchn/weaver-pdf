@@ -21,8 +21,11 @@ final class CopiedDocument: PDFDocument {
             places += [UInt64(k), UInt64(file.index(for: copies[row].original))]
         }
         var bytes = Data(), sizes = [UInt64]()
+        // An encrypted file saves encrypted, so give those a password that Blood knows.
+        let password = UUID().uuidString, letters = Array(password.utf8)
         for file in files {
-            let whole = file.isEncrypted ? Data() : file.dataRepresentation() ?? Data()
+            let options: [PDFDocumentWriteOption: Any] = file.isEncrypted ? [.ownerPasswordOption: password, .userPasswordOption: password] : [:]
+            let whole = file.dataRepresentation(options: options) ?? Data()
             sizes.append(UInt64(whole.count))
             bytes += whole
         }
@@ -30,7 +33,7 @@ final class CopiedDocument: PDFDocument {
         let result = data.withUnsafeBytes { data in
             bytes.withUnsafeBytes { bytes in
                 weaver_carry(data.bindMemory(to: UInt8.self).baseAddress, data.count, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
-                             sizes, sizes.count, files.map { UInt64($0.pageCount) }, files.count, places, places.count, &count)
+                             sizes, sizes.count, files.map { UInt64($0.pageCount) }, files.count, places, places.count, letters, letters.count, &count)
             }
         }
         guard blood_last_trap_code() == 0, let result else { return data }

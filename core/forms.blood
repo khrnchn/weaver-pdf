@@ -58,13 +58,15 @@ pub fn missing(fields: [Field], text: [u8], mut rows: [u64]) -> u64 {
 // After 1, call again with `gathered` set, those pages one after another in `singles`, and their lengths in `sizes`,
 // with 0 for a page that is not available. An export may not return a null pointer, so that is an `Option`.
 @export("weaver_fill")
-pub fn fill(data: [u8], fields: [Field], text: [u8], choices: [Choice], singles: [u8], mut sizes: [u64], gathered: bool, mut state: u32, mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
+pub fn fill(data: [u8], fields: [Field], text: [u8], choices: [Choice], singles: [u8], mut sizes: [u64], gathered: bool, mut state: u32, mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap, core.lock.Cipher } {
     count = 0
     state = 0
     try {
         let file = core.pdf.parse(data)?
+        let guard = core.unlock.open(mut file, "")?
         if rewrite(mut file, fields, text, singles, mut sizes, gathered)? {
             choose(mut file, choices)?
+            if guard is .Some(guard) { core.unlock.close(mut file, guard)? }
             return .Some(core.pdf.give(file.data(), mut count))
         }
         state = 1
@@ -561,7 +563,7 @@ test "a page that is not available leaves one drawing" {
 }
 
 test "export reports finished, waiting and unreadable files" {
-    provide { core.pdf.Heap } {
+    provide { core.pdf.Heap, core.lock.Cipher } {
         let state: u32 = 9
         let count: u64 = 9
         let sizes: Vec<u64> = [0]

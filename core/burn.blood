@@ -2,18 +2,18 @@ namespace core
 
 // Turn cross-marks from annotations, which any reader can pick and delete, into part of their pages. Pictures, shapes
 // and text boxes under a cross-mark go with it, since annotations always cover the page. Other annotations and what
-// the page already draws stay as they are. Null if the file cannot take it, such as when it
-// is encrypted, or does not hold as many cross-marks as `expected`.
+// the page already draws stay as they are. A file that is encrypted
+// but opens freely stays that way. Null if the file cannot take it, or does not hold as many cross-marks as `expected`.
 @export("weaver_burn")
-pub fn burn(data: [u8], expected: u64, mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
+pub fn burn(data: [u8], expected: u64, mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap, core.lock.Cipher } {
     count = 0
     try { .Some(core.pdf.give(burned(data, expected)?, mut count)) } catch { core.pdf.TextProblem { .. } => .None }
 }
 
-fn burned(data: [u8], expected: u64) -> std.bytes.Bytes fails { core.pdf.TextProblem } {
+fn burned(data: [u8], expected: u64) -> std.bytes.Bytes needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
     let problem = core.pdf.TextProblem { reason: "A cross-mark could not be made part of its page." }
     let file = core.pdf.parse(data)?
-    if !(file.get(file.trailer, "Encrypt") is .None) { fail problem }
+    let guard = core.unlock.open(mut file, "") catch { _ => fail problem }
     let total: u64 = 0
     for number in file.pages()? {
         let page = file.head(number)
@@ -126,6 +126,7 @@ fn burned(data: [u8], expected: u64) -> std.bytes.Bytes fails { core.pdf.TextPro
         file.put(number, file.set(changed, "Annots", rest))
     }
     if total != expected { fail problem }
+    if guard is .Some(guard) { core.unlock.close(mut file, guard)? }
     file.data()
 }
 
@@ -138,37 +139,43 @@ fn numbers(file: core.pdf.File, node: core.pdf.Node, count: u64) -> Vec<f64> {
 }
 
 test "a cross-mark becomes part of its page and other annotations stay" {
-    let page = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
-        "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Annots[5 0 R 6 0 R]/Resources<</Font<</F1 8 0 R>>/XObject<</WeaverPalang1 8 0 R>> >> >>",
-        "<</Length 5>>\nstream\n1 0 n\nendstream", "<</Subtype/Link/Rect[0 0 9 9]>>",
-        "<</Subtype/Stamp/WeaverPalang(PDRM)/Rect[50 60 250 160]/AP<</N 7 0 R>> >>",
-        "<</Subtype/Form/BBox[0 0 100 50]/Matrix[1 0 0 1 10 0]/Length 1>>\nstream\nn\nendstream", "null"], "<</Root 1 0 R>>")
-    let text = burned(page, 1)?.to_str()?
-    assert text.contains("/Annots [5 0 R]") && text.contains("/Contents [9 0 R 4 0 R 10 0 R]")
-    assert text.contains("/XObject <</WeaverPalang1 8 0 R /WeaverPalang2 7 0 R>>") && text.contains("/Font <</F1 8 0 R>>")
-    assert text.contains("\nQ\nq 2 0 0 2 30 60 cm /WeaverPalang2 Do Q\n")
-    assert text.contains("6 0 obj\nnull\nendobj") && !text.contains("Stamp")
+    provide { core.lock.Cipher } {
+        let page = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Annots[5 0 R 6 0 R]/Resources<</Font<</F1 8 0 R>>/XObject<</WeaverPalang1 8 0 R>> >> >>",
+            "<</Length 5>>\nstream\n1 0 n\nendstream", "<</Subtype/Link/Rect[0 0 9 9]>>",
+            "<</Subtype/Stamp/WeaverPalang(PDRM)/Rect[50 60 250 160]/AP<</N 7 0 R>> >>",
+            "<</Subtype/Form/BBox[0 0 100 50]/Matrix[1 0 0 1 10 0]/Length 1>>\nstream\nn\nendstream", "null"], "<</Root 1 0 R>>")
+        let text = burned(page, 1)?.to_str()?
+        assert text.contains("/Annots [5 0 R]") && text.contains("/Contents [9 0 R 4 0 R 10 0 R]")
+        assert text.contains("/XObject <</WeaverPalang1 8 0 R /WeaverPalang2 7 0 R>>") && text.contains("/Font <</F1 8 0 R>>")
+        assert text.contains("\nQ\nq 2 0 0 2 30 60 cm /WeaverPalang2 Do Q\n")
+        assert text.contains("6 0 obj\nnull\nendobj") && !text.contains("Stamp")
+    }
 }
 
 test "a picture under a cross-mark goes into the page before it" {
-    let stamp = "/Subtype/Stamp/AP<</N 6 0 R>>"
-    let page = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
-        "<</Type/Page/Parent 2 0 R/Resources<<>>/Annots[4 0 R 5 0 R 7 0 R 8 0 R 9 0 R]>>", "<<$stamp/Rect[0 0 200 100]>>", "<<$stamp/WeaverPalang(PDRM)/Rect[50 50 150 100]>>",
-        "<</Subtype/Form/BBox[0 0 100 50]/Length 1>>\nstream\nn\nendstream", "<<$stamp/Rect[0 0 200 100]>>", "<</Subtype/Popup/Parent 4 0 R>>",
-        "<</Subtype/Widget/Rect[0 0 200 100]>>"], "<</Root 1 0 R>>")
-    let text = burned(page, 1)?.to_str()?
-    // The one after the mark lies over it, and fields have to keep working.
-    assert text.contains("/Annots [7 0 R 9 0 R]")
-    assert text.contains("q 2 0 0 2 0 0 cm /WeaverPalang1 Do Q\nq 1 0 0 1 50 50 cm /WeaverPalang2 Do Q\n")
+    provide { core.lock.Cipher } {
+        let stamp = "/Subtype/Stamp/AP<</N 6 0 R>>"
+        let page = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            "<</Type/Page/Parent 2 0 R/Resources<<>>/Annots[4 0 R 5 0 R 7 0 R 8 0 R 9 0 R]>>", "<<$stamp/Rect[0 0 200 100]>>", "<<$stamp/WeaverPalang(PDRM)/Rect[50 50 150 100]>>",
+            "<</Subtype/Form/BBox[0 0 100 50]/Length 1>>\nstream\nn\nendstream", "<<$stamp/Rect[0 0 200 100]>>", "<</Subtype/Popup/Parent 4 0 R>>",
+            "<</Subtype/Widget/Rect[0 0 200 100]>>"], "<</Root 1 0 R>>")
+        let text = burned(page, 1)?.to_str()?
+        // The one after the mark lies over it, and fields have to keep working.
+        assert text.contains("/Annots [7 0 R 9 0 R]")
+        assert text.contains("q 2 0 0 2 0 0 cm /WeaverPalang1 Do Q\nq 1 0 0 1 50 50 cm /WeaverPalang2 Do Q\n")
+    }
 }
 
 test "a file that cannot take a cross-mark is refused" {
-    let locked = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]>>", "<</Type/Page>>"], "<</Root 1 0 R/Encrypt 4 0 R>>")
-    let bare = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]>>",
-        "<</Type/Page/Annots[<</WeaverPalang(x)>>]>>"], "<</Root 1 0 R>>")
-    let none = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]>>", "<</Type/Page>>"], "<</Root 1 0 R>>")
-    for page in [locked, bare, none] {
-        let reason = try { burned(page, 1)?; "" } catch { core.pdf.TextProblem { reason } => reason }
-        assert reason == "A cross-mark could not be made part of its page."
+    provide { core.lock.Cipher } {
+        let locked = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]>>", "<</Type/Page>>"], "<</Root 1 0 R/Encrypt 4 0 R>>")
+        let bare = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]>>",
+            "<</Type/Page/Annots[<</WeaverPalang(x)>>]>>"], "<</Root 1 0 R>>")
+        let none = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]>>", "<</Type/Page>>"], "<</Root 1 0 R>>")
+        for page in [locked, bare, none] {
+            let reason = try { burned(page, 1)?; "" } catch { core.pdf.TextProblem { reason } => reason }
+            assert reason == "A cross-mark could not be made part of its page."
+        }
     }
 }

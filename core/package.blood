@@ -1,5 +1,5 @@
 Package {
     name: "core"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["weaver_*", "malloc", "memcpy", "CF*", "CCCrypt"] }
+    ffi: Ffi { symbols: ["weaver_*", "malloc", "memcpy", "CF*", "CCCrypt", "CC_MD5"] }
 }

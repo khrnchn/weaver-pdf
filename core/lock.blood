@@ -18,6 +18,7 @@ const ZERO: [u8; 16] = [0; 16]
 extern service Cipher {
     fn crypt(operation: u32, algorithm: u32, options: u32, @ptr key: [u8], key_size: u64, @ptr iv: [u8], @ptr data: [u8], size: u64,
              @ptr mut out: [u8], room: u64, @ptr mut moved: [u64]) -> i32 = "CCCrypt"
+    fn md5(@ptr data: [u8], size: u32, @ptr mut out: [u8]) -> std.ffi.MutPtr<u8> = "CC_MD5"
 }
 
 // Adds `data` to `out`, encrypted with AES in CBC mode. Without padding, `data` must fill whole blocks.

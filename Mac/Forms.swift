@@ -95,15 +95,6 @@ extension PDFDocument {
         if let made = self as? CopiedDocument { data = made.carried(data) }
         let crossed = pages.map { $0.annotations.filter(\.isPalang).count }.reduce(0, +)
         if crossed > 0, !editable {
-            if isEncrypted {
-                // A file that opens without a password can still be encrypted. A document made of copied pages is not.
-                // Copied annotations lose the entries Weaver adds, so make the marks again.
-                guard let same = PDFDocument(data: data) else { return nil }
-                var plan = Plan(count: pageCount)
-                plan.marks = same.takePalangs()
-                guard let plain = plan.render(same)?.dataRepresentation() else { return nil }
-                data = plain
-            }
             guard let burned = burnPalangs(data, count: crossed) else { return nil }
             data = burned
         }

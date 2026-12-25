@@ -809,6 +809,23 @@ func utilityTests() throws {
     precondition(heads.contains { $0["FT"]?.name == "Ch" && $0["V"]?.string == Array("200".utf8) }, "the menu lost its code")
     precondition(!heads.contains { $0["BaseFont"]?.name == "Times-Roman" }, "a page brought along what another one shows")
     print("PASS: copied pages keep their own drawing and field values")
+    // The same file behind a password, and one that opens freely but does not let its text be copied.
+    var limits: [PDFDocumentWriteOption: Any] = [.ownerPasswordOption: "owner", .accessPermissionsOption: 1 + 8 + 64 + 128 as UInt]
+    let limited = PDFDocument(data: drawn.dataRepresentation(options: limits)!)!
+    limits[.userPasswordOption] = "user"
+    let closed = PDFDocument(data: drawn.dataRepresentation(options: limits)!)!
+    precondition(closed.isLocked && closed.unlock(withPassword: "user") && limited.isEncrypted && !limited.isLocked && !limited.allowsCopying)
+    for guarded in [closed, limited] {
+        let bytes = try PDFOutput(Plan(count: 2).render(guarded)!).data, file = try PageFile(bytes)
+        precondition(file.objects.values.contains { $0.head.dict?["ShadingType"] != nil && $0.head.dict?["Matrix"]?.array?.count == 6 }, "the gradient of an encrypted file moved")
+        precondition(PDFDocument(data: bytes)!.page(at: 1)!.string == "Other", "an encrypted file lost its text")
+    }
+    // Without page changes the opened file itself is exported, and stays limited.
+    limited.page(at: 0)!.formWidgets[0].widgetStringValue = "One"
+    let kept = try PDFOutput(limited).data, limitedAgain = PDFDocument(data: kept)!
+    precondition(limitedAgain.isEncrypted && !limitedAgain.allowsCopying && limitedAgain.page(at: 0)!.formValues.map(\.text) == ["One", "", ""], "a limited form became \(limitedAgain.page(at: 0)!.formValues)")
+    precondition(limitedAgain.unlock(withPassword: "owner") && limitedAgain.allowsCopying, "the owner password no longer works")
+    print("PASS: encrypted files keep their own drawing, field values and limits")
     print("PASS: image import and overwrite guard")
     let target = directory.appendingPathComponent("extracted.pdf")
     let args = ["extract", "--output", target.path, "--pages", "1", output.path]

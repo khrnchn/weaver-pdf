@@ -210,7 +210,7 @@ extension Reader {
         let covered = PDFDocument(data: hidden.redacted(source!)!.render(source!)!.exportData()!)!.page(at: 2)!
         check(covered.annotations.isEmpty && covered.string?.contains("000000") != true, "the redacted page kept its text")
 
-        // Some files open freely but are encrypted, and those cannot be rewritten in place.
+        // Some files open freely but are encrypted, and stay that way.
         let guarded = NSMutableData()
         let lock = CGContext(consumer: CGDataConsumer(data: guarded)!, mediaBox: &paper, [kCGPDFContextOwnerPassword: "owner"] as CFDictionary)!
         lock.beginPDFPage(nil)
@@ -222,6 +222,7 @@ extension Reader {
         let opened = free.exportData().flatMap(PDFDocument.init(data:))
         check(opened?.page(at: 0)?.annotations.isEmpty == true, "an encrypted file did not export")
         shows(opened!.page(at: 0)!, first, "the encrypted file")
+        check(opened!.isEncrypted, "a cross-mark removed the limits of its file")
 
         // A recovery copy keeps the marks editable.
         saveDraft()

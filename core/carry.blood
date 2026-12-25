@@ -9,16 +9,16 @@ const EMPTY: core.pdf.Node = .Dict(core.pdf.Span { start: 0, len: 0 })
 // `data` is the file made of copies. `files` holds the opened files as PDFKit saves them, one after another, `sizes`
 // their lengths and `counts` how many pages each must have. `sources` has two numbers for each page of `data`: which
 // file it is from and its place there. A page no file has names one past the last. Pages that cannot be taken keep
-// their redrawn version. Null when that is all of them.
+// their redrawn version. Null when that is all of them. Opened files that are encrypted open with `password`.
 @export("weaver_carry")
-pub fn carry(data: [u8], files: [u8], sizes: [u64], counts: [u64], sources: [u64], mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap } {
+pub fn carry(data: [u8], files: [u8], sizes: [u64], counts: [u64], sources: [u64], password: [u8], mut count: u64) -> Option<std.ffi.MutPtr<u8>> needs { core.pdf.Heap, core.lock.Cipher } {
     count = 0
-    let result = carried(data, files, sizes, counts, sources) catch { core.pdf.TextProblem { .. } => return .None }
+    let result = carried(data, files, sizes, counts, sources, password) catch { core.pdf.TextProblem { .. } => return .None }
     if result.len() == 0 { return .None }
     .Some(core.pdf.give(result, mut count))
 }
 
-fn carried(data: [u8], files: [u8], sizes: [u64], counts: [u64], sources: [u64]) -> std.bytes.Bytes fails { core.pdf.TextProblem } {
+fn carried(data: [u8], files: [u8], sizes: [u64], counts: [u64], sources: [u64], password: [u8]) -> std.bytes.Bytes needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
     let none = std.bytes.Bytes.new()
     let file = core.pdf.parse(data)?
     let pages = file.pages()?
@@ -29,7 +29,7 @@ fn carried(data: [u8], files: [u8], sizes: [u64], counts: [u64], sources: [u64])
     for k in 0..sizes.len() {
         let bytes = files[start..(start + sizes[k])]
         start += sizes[k]
-        taken += carry_from(mut file, pages, bytes, counts[k], k, sources, mut layers) catch { core.pdf.TextProblem { .. } => 0 }
+        taken += carry_from(mut file, pages, bytes, counts[k], k, sources, password, mut layers) catch { core.pdf.TextProblem { .. } => 0 }
     }
     if taken == 0 { return none }
     layers.write(mut file)
@@ -38,10 +38,11 @@ fn carried(data: [u8], files: [u8], sizes: [u64], counts: [u64], sources: [u64])
 }
 
 // Copy pages from one file. Returns how many.
-fn carry_from(mut file: core.pdf.File, pages: [u64], bytes: [u8], count: u64, k: u64, sources: [u64], mut layers: Layers) -> u64 fails { core.pdf.TextProblem } {
+fn carry_from(mut file: core.pdf.File, pages: [u64], bytes: [u8], count: u64, k: u64, sources: [u64], password: [u8], mut layers: Layers) -> u64 needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
     let other = core.pdf.parse(bytes)?
+    let _ = core.unlock.open(mut other, password)?
     let originals = other.pages()?
-    if !(other.get(other.trailer, "Encrypt") is .None) || originals.len() != count { return 0 }
+    if originals.len() != count { return 0 }
     // A page gets what it leaves to its parents.
     let heads: Vec<core.pdf.Node> = []
     let missing: Vec<bool> = []
@@ -415,39 +416,47 @@ priv fn opened(first: str) -> str {
         stream("/Subtype/Form", "/F#202 1 Tf")], "<</Root 1 0 R>>")
 }
 
-priv fn exported(first: str, sources: [u64]) -> str fails { core.pdf.TextProblem } {
+priv fn exported(first: str, sources: [u64]) -> str needs { core.lock.Cipher } fails { core.pdf.TextProblem } {
     let copy = core.pdf.sample(["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/MediaBox[0 0 200 300]>>",
         "<</Type/Page/Parent 2 0 R/Annots[5 0 R]/Contents 4 0 R>>", stream("", "REDRAWN"), "<</Subtype/Link>>"], "<</Root 1 0 R>>")
     let file = opened(first)
-    std.text.from_utf8_lossy(carried(copy, file, [file.len()], [2], sources)?)
+    std.text.from_utf8_lossy(carried(copy, file, [file.len()], [2], sources, "")?)
 }
 
 test "a page keeps its own drawing and takes nothing from other pages" {
-    let text = exported("q /L2 /L1 /X1 Do", [0, 0])?
-    assert text.contains("q /L2 /L1 /X1 Do") && text.contains("q 1 0 0 1 -20 -30 cm") && text.contains("\nQ\nQ\nendstream")
-    assert text.contains("/Subtype /Link") && text.contains("/DefaultRGB") && text.contains("/One")
-    assert !text.contains("SECRET") && !text.contains("REDRAWN") && !text.contains("/Two") && !text.contains("/L3") && !text.contains("PieceInfo")
-    // Both layers come along and the hidden one stays hidden.
-    assert text.contains("<48696464656E>") && text.contains("<53686F776E>")
-    assert text.contains("/OFF [") && !text.contains("/OFF []") && text.contains("/Event /View") && !text.contains("<4F74686572>")
+    provide { core.lock.Cipher } {
+        let text = exported("q /L2 /L1 /X1 Do", [0, 0])?
+        assert text.contains("q /L2 /L1 /X1 Do") && text.contains("q 1 0 0 1 -20 -30 cm") && text.contains("\nQ\nQ\nendstream")
+        assert text.contains("/Subtype /Link") && text.contains("/DefaultRGB") && text.contains("/One")
+        assert !text.contains("SECRET") && !text.contains("REDRAWN") && !text.contains("/Two") && !text.contains("/L3") && !text.contains("PieceInfo")
+        // Both layers come along and the hidden one stays hidden.
+        assert text.contains("<48696464656E>") && text.contains("<53686F776E>")
+        assert text.contains("/OFF [") && !text.contains("/OFF []") && text.contains("/Event /View") && !text.contains("<4F74686572>")
+    }
 }
 
 test "a drawing without resources of its own uses those of the page" {
-    let text = exported("/X3 Do", [0, 0])?
-    assert text.contains("/Two") && !text.contains("/One") && !text.contains("SECRET") && !text.contains("OCProperties")
+    provide { core.lock.Cipher } {
+        let text = exported("/X3 Do", [0, 0])?
+        assert text.contains("/Two") && !text.contains("/One") && !text.contains("SECRET") && !text.contains("OCProperties")
+    }
 }
 
 test "content that would undo the move is drawn on its own" {
-    let text = exported("Q Q /X1 Do", [0, 0])?
-    assert text.contains("/WeaverPage Do") && text.contains("/Matrix [1 0 0 1 -20 -30]") && text.contains("/BBox [20 30 220 330]")
+    provide { core.lock.Cipher } {
+        let text = exported("Q Q /X1 Do", [0, 0])?
+        assert text.contains("/WeaverPage Do") && text.contains("/Matrix [1 0 0 1 -20 -30]") && text.contains("/BBox [20 30 220 330]")
+    }
 }
 
 test "pages without an original stay as they are" {
-    assert exported("n", [1, 0])? == "" && exported("n", [0, 2])? == "" && exported("n", [0, 0, 0, 1])? == ""
-    let copy = opened("n")
-    assert carried(copy, "damaged", [7], [2], [0, 0, 0, 1])?.len() == 0
-    // The number of pages must agree, or the places could be off.
-    assert carried(copy, copy, [copy.len()], [3], [0, 0, 0, 1])?.len() == 0
+    provide { core.lock.Cipher } {
+        assert exported("n", [1, 0])? == "" && exported("n", [0, 2])? == "" && exported("n", [0, 0, 0, 1])? == ""
+        let copy = opened("n")
+        assert carried(copy, "damaged", [7], [2], [0, 0, 0, 1], "")?.len() == 0
+        // The number of pages must agree, or the places could be off.
+        assert carried(copy, copy, [copy.len()], [3], [0, 0, 0, 1], "")?.len() == 0
+    }
 }
 
 test "saved states are counted outside strings, names and pictures" {
