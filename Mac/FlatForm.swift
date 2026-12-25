@@ -6,10 +6,12 @@ struct PageRules {
     var level = [Edge]()      // Horizontal, at a height.
     var upright = [Edge]()    // Vertical, at a distance from the left.
 
+    var letters = 0.0         // The usual size of the page's own text, or 0.
+
     init(_ page: Data? = nil) {
         guard let page else { return }
         var count: UInt64 = 0, flat: UInt64 = 0
-        let bytes = page.withUnsafeBytes { weaver_rules($0.bindMemory(to: UInt8.self).baseAddress, $0.count, &count, &flat) }
+        let bytes = page.withUnsafeBytes { weaver_rules($0.bindMemory(to: UInt8.self).baseAddress, $0.count, &count, &flat, &letters) }
         defer { free(bytes) }
         guard blood_last_trap_code() == 0, let bytes else { return }
         let edges = UnsafeRawBufferPointer(start: bytes, count: Int(count)).bindMemory(to: Edge.self)
@@ -30,6 +32,14 @@ extension DocumentView {
             rules = (origin, PageRules(single.dataRepresentation()))
         }
         return rules!.rules
+    }
+
+    // Text the size of what the page already says, until another size is chosen.
+    func newText(on page: PDFPage) -> Markup {
+        var mark = reader!.newMark(.text, rect: .zero)
+        mark.turn = (page.rotation % 360 + 360) % 360
+        if reader!.sizes[.text] == nil, let letters = lines(on: page)?.letters, letters > 0 { mark.size = min(14, max(7, letters.rounded())) }
+        return mark
     }
 
     // Put a one-line text mark where the page asks for it. Returns the mark, and the width it may not shrink below.

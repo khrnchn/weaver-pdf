@@ -232,6 +232,27 @@ fn buttons_on(file: core.pdf.File, page: u64) -> Vec<Button> {
     result
 }
 
+// Some forms put one button over another. Mark each one a later button covers by more than half with 1 in `hidden`,
+// since a click never reaches it.
+@export("weaver_covered")
+pub fn covered(buttons: [core.Cell], mut hidden: [u8]) {
+    for i in 0..buttons.len() {
+        let a = buttons[i]
+        for b in buttons[(i + 1)..] {
+            let across = std.f64.min(a.x + a.width, b.x + b.width) - std.f64.max(a.x, b.x)
+            let up = std.f64.min(a.y + a.height, b.y + b.height) - std.f64.max(a.y, b.y)
+            if across > 0.0 && up > 0.0 && across * up * 2.0 > a.width * a.height { hidden[i] = 1 }
+        }
+    }
+}
+
+test "only a button under another is covered" {
+    let box = core.Cell { x: 10.0, y: 10.0, width: 6.0, height: 6.0 }
+    let hidden: [u8; 4] = [0, 0, 0, 0]
+    covered([box, core.Cell { x: 14.0, ..box }, core.Cell { x: 10.4, y: 9.8, ..box }, core.Cell { x: 30.0, ..box }], mut hidden)
+    assert hidden[0] == 1 && hidden[1] == 0 && hidden[2] == 0 && hidden[3] == 0
+}
+
 // The object of the button closest to a field, which is then used up. Some forms put two buttons in one place.
 fn take_button(mut buttons: Vec<Button>, field: Field) -> Option<u64> {
     let best = buttons.len()

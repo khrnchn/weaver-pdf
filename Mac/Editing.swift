@@ -54,7 +54,9 @@ extension Reader {
 
     // What the style bar describes: the text being typed, the picked mark, or the next mark.
     var styled: Markup? {
-        view.editingMark ?? view.picked.flatMap(mark) ?? tool.kind.map { newMark($0, rect: .zero) }
+        view.editingMark ?? view.picked.flatMap(mark) ?? tool.kind.map { kind in
+            [.text, .date].contains(tool) ? view.document?.page(at: index).map(view.newText) ?? newMark(kind, rect: .zero) : newMark(kind, rect: .zero)
+        }
     }
 
     @objc func pickColor(_ sender: NSButton) { restyle { $0.color = Self.palette[sender.tag] } }

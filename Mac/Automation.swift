@@ -50,8 +50,10 @@ struct Operation: Decodable {
         func read(_ url: URL) throws -> PDFDocument {
             guard let doc = PDFDocument(url: url), doc.pageCount > 0, !doc.isLocked,
                   doc.allowsDocumentAssembly else { throw FileProblem.unreadable(url.lastPathComponent) }
+            opened.append(doc)
             return doc
         }
+        var opened = [PDFDocument]()
         let destination = try resolve(output)
         let urls = try inputs.map(resolve)
         let kind = Array(operation.rawValue.utf8)
@@ -73,7 +75,7 @@ struct Operation: Decodable {
             let result = try WordFile(try PDFOutput(doc).data)
             try result.write(to: destination)
             let pictured = result.pictured == 0 ? "" : ", \(result.pictured) kept as pictures"
-            return "\(destination.lastPathComponent) · \(doc.pageCount) page\(doc.pageCount == 1 ? "" : "s")\(pictured), \(sizeLabel(result.data.count))"
+            return "\(destination.lastPathComponent) · \(doc.pageCount) page\(doc.pageCount == 1 ? "" : "s")\(pictured), \(sizeLabel(result.data.count))" + opened.losses(in: nil)
         }
         let doc: PDFDocument
         switch operation {
@@ -96,7 +98,7 @@ struct Operation: Decodable {
                 let rows = IndexSet(pages!.map { $0 - 1 })
                 if operation == .split {
                     guard let parts = plan.split(before: rows) else { throw FileProblem.verification }
-                    return try writeParts(parts, of: source, to: destination)
+                    return try writeParts(parts, of: source, to: destination) + opened.losses(in: nil)
                 }
                 if operation == .extract {
                     guard let subset = plan.extracting(rows) else { throw FileProblem.verification }
@@ -112,7 +114,7 @@ struct Operation: Decodable {
         }
         let result = try PDFOutput(doc, compress: operation == .compress)
         try result.write(to: destination)
-        return "\(destination.lastPathComponent) · \(result.summary)"
+        return "\(destination.lastPathComponent) · \(result.summary)" + opened.losses(in: result.data)
     }
 }
 

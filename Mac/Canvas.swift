@@ -309,8 +309,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         case .edit: retype(at: point, on: page)
         case .note: addNote(at: point, on: page)
         case .date:
-            var (mark, _) = placed(reader.newMark(.text, rect: .zero), at: point, on: page)
-            mark.turn = (page.rotation % 360 + 360) % 360
+            var (mark, _) = placed(newText(on: page), at: point, on: page)
             mark.text = reader.today(boxes: mark.cells)
             if mark.cells == 0 { mark.rect = placed(mark, at: point, on: page).0.rect }
             reader.insert(mark, row: document!.index(for: page))
@@ -606,9 +605,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     // MARK: Adding and editing
 
     private func addText(_ frame: CGRect?, at point: NSPoint, on page: PDFPage) {
-        guard let reader else { return }
-        var mark = reader.newMark(.text, rect: .zero)
-        mark.turn = (page.rotation % 360 + 360) % 360
+        var mark = newText(on: page)
         var minimum: CGFloat?
         if let frame { mark.rect = convert(frame, to: page) } else { (mark, minimum) = placed(mark, at: point, on: page) }
         begin(Session(mark: mark, row: document!.index(for: page), minimumWidth: minimum))

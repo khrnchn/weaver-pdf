@@ -6,6 +6,7 @@ enum FileProblem: LocalizedError {
     case unreadable(String)
     case invalidOutput
     case verification
+    case badPage(Int)
     case noSavings(Int)
     case tooLarge(Int)
     case lostText(Int)
@@ -15,6 +16,7 @@ enum FileProblem: LocalizedError {
         case let .unreadable(name): return "Could not read \(name)."
         case .invalidOutput: return "Choose a new PDF filename to keep existing files intact."
         case .verification: return "Weaver could not reopen every page of the output."
+        case let .badPage(page): return "Page \(page) did not come out right, so no file was written. Try exporting without it to see if the rest is fine."
         case let .tooLarge(bytes): return "This PDF cannot get that small and stay readable. The smallest is \(sizeLabel(bytes)). No file was written."
         case let .lostText(page): return "Compressing would damage the text on page \(page), so it could not be searched or copied. No file was written."
         case let .noSavings(bytes): return "Compression would not reduce this \(sizeLabel(bytes)) PDF. No file was written."
@@ -105,15 +107,15 @@ struct PDFOutput {
         guard let before = crossed ? PDFDocument(data: original) : doc else { throw FileProblem.verification }
         for i in 0..<pages {
             guard let page = check.page(at: i), !page.bounds(for: .mediaBox).isEmpty else {
-                throw FileProblem.verification
+                throw FileProblem.badPage(i + 1)
             }
             guard let source = before.page(at: i), source.formValues == page.formValues else {
-                throw FileProblem.verification
+                throw FileProblem.badPage(i + 1)
             }
             if compress || filter != nil {
                 guard source.rotation == page.rotation,
                       source.annotations.filter({ $0.type != "Popup" }).count ==
-                        page.annotations.filter({ $0.type != "Popup" }).count else { throw FileProblem.verification }
+                        page.annotations.filter({ $0.type != "Popup" }).count else { throw FileProblem.badPage(i + 1) }
                 var before = source.string ?? "", after = page.string ?? ""
                 let kept = before.withUTF8 { old in after.withUTF8 { weaver_kept_text(old.baseAddress, old.count, $0.baseAddress, $0.count) } }
                 guard blood_last_trap_code() == 0, kept else { throw FileProblem.lostText(i + 1) }

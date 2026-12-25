@@ -60,6 +60,15 @@ extension Reader {
         }
         let filled = ["Name=Siti Aminah", "ID=901231", "Agree=on", "Size=off", "Size=on", "State=Johor", "Name=Siti Aminah"]
 
+        let bare = view.document!.page(at: 0)!, upper = PDFAnnotation(bounds: CGRect(x: 150.4, y: 589.7, width: 18, height: 18), forType: .widget, withProperties: nil)
+        upper.widgetFieldType = .button
+        upper.widgetControlType = .checkBoxControl
+        upper.fieldName = "Upper"
+        bare.addAnnotation(upper)
+        let reached = bare.fieldStops.compactMap(\.fieldName)
+        check(reached.contains("Upper") && !reached.contains("Agree"), "Tab stops at \(reached), where one box covers another")
+        bare.removeAnnotation(upper)
+
         check(missingFields == ["Name"], "required fields left are \(missingFields)")
         window.makeFirstResponder(view)
         tab()

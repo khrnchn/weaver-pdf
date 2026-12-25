@@ -46,12 +46,15 @@ extension PDFDocument {
 }
 
 extension Reader {
-    // What the opened files have that a copy cannot keep. Without `copy`, count every attached file as lost.
+    func losses(in copy: Data?) -> String { ([source].compactMap { $0 } + plan.additions).losses(in: copy) }
+}
+
+extension [PDFDocument] {
+    // What these files have that a copy cannot keep. Without `copy`, count every attached file as lost.
     func losses(in copy: Data?) -> String {
-        let files = [source].compactMap { $0 } + plan.additions
         var text = ""
-        if files.contains(where: \.isSigned) { text += "\nThis PDF is digitally signed. The signature will not be valid in the copy, so keep the original." }
-        let lost = files.map(\.attachedFiles).reduce(0, +) - (copy.flatMap(PDFDocument.init(data:))?.attachedFiles ?? 0)
+        if contains(where: \.isSigned) { text += "\nThis PDF is digitally signed. The signature will not be valid in the copy, so keep the original." }
+        let lost = map(\.attachedFiles).reduce(0, +) - (copy.flatMap(PDFDocument.init(data:))?.attachedFiles ?? 0)
         if lost > 0 { text += "\n\(lost) attached file\(lost == 1 ? "" : "s") will not be in the copy." }
         return text
     }

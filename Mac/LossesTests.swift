@@ -24,6 +24,12 @@ extension Reader {
             check(note.contains("attached file") == (attached && kept < 2), "\(kept) files kept, the note reads \(note)")
             check(losses(in: nil).contains("2 attached files") == attached, "a split says \(losses(in: nil))")
         }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("weaver-losses-\(getpid())")
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try! file(signed: true, attached: true).write(to: folder.appendingPathComponent("signed.pdf"))
+        let said = try! Operation(["rotate", "--output", folder.appendingPathComponent("turned.pdf").path, "--pages", "1", folder.appendingPathComponent("signed.pdf").path]).run()
+        check(said.contains("digitally signed") && said.contains("attached file"), "the command line says \(said)")
         window.isDocumentEdited = false
         print("PASS: the save panel tells when a copy loses a digital signature or attached files")
     }

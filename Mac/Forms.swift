@@ -41,7 +41,14 @@ extension PDFPage {
     var formValues: [FormValue] { formWidgets.map(FormValue.init) }
 
     // Fields a person can change, in the order the file lists them.
-    var fieldStops: [PDFAnnotation] { formWidgets.filter { !$0.isReadOnly && $0.shouldDisplay } }
+    var fieldStops: [PDFAnnotation] {
+        let stops = formWidgets.filter { !$0.isReadOnly && $0.shouldDisplay }
+        let buttons = stops.filter { $0.widgetFieldType == .button }, cells = buttons.map { core_Cell($0.bounds) }
+        var hidden = [UInt8](repeating: 0, count: cells.count)
+        weaver_covered(cells, cells.count, &hidden, hidden.count)
+        guard blood_last_trap_code() == 0, hidden.contains(1) else { return stops }
+        return stops.filter { stop in !zip(buttons, hidden).contains { $0 === stop && $1 == 1 } }
+    }
 
     func restoreFields(_ values: [FormValue]) -> Bool {
         let fields = formWidgets
