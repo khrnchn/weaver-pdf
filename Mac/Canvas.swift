@@ -92,6 +92,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
     private var drag: Drag?
     private var pointer = NSPoint.zero
     private var draggedRect: CGRect?
+    // PDFKit draws a new or moved annotation blurred at first, which flickers, so the overlay draws a mark while it moves.
+    private(set) var lifted: (mark: Markup, page: PDFPage)?
     private var hoverPoint: NSPoint?
     private var hoverArea: NSTrackingArea?
     var picked: Pick? {
@@ -224,6 +226,8 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         for item in page.annotations.reversed() {
             let near = item.bounds.insetBy(dx: -slack, dy: -slack)
             guard near.contains(p) else { continue }
+            // Its trimmed edges lie over the lines next to it.
+            if let mark = (item as? MarkAnnotation)?.mark, mark.trimTop + mark.trimBottom > 0, !mark.fillArea(item.bounds).contains(p) { continue }
             let type = item.type ?? ""
             if ["Highlight", "Underline", "StrikeOut"].contains(type) != textMarks { continue }
             // An unfilled rectangle should not block the page content inside it.
@@ -378,9 +382,9 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         draggedRect = rect
         if var mark = (item as? MarkAnnotation)?.mark {
             mark.rect = rect
-            if let popup = item.popup { page.removeAnnotation(popup) }
-            page.removeAnnotation(item)
-            page.addAnnotation(mark.annotation())
+            lifted = (mark, page)
+            guard item.shouldDisplay else { return }
+            item.shouldDisplay = false
         } else { item.bounds = rect }
         annotationsChanged(on: page)
     }
@@ -413,6 +417,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
                 mark.rect = reader.clamped(final, to: document!.page(at: destination)!)
                 reader.insert(mark, row: destination)
             } else { reader.setRect(picked, final, on: destination) }
+            lifted = nil
             cursor(at: point)?.set()
         case let .band(page, start):
             let frame = CGRect(x: min(start.x, point.x), y: min(start.y, point.y),
@@ -624,7 +629,22 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         mark.font = font?.fontName ?? "Helvetica"
         mark.color = (style[.foregroundColor] as? NSColor)?.usingColorSpace(.sRGB) ?? .black
         mark.fill = paperColor(beside: bounds, on: page)
-        let width = mark.turn % 180 == 0 ? mark.rect.width : mark.rect.height
+        var width = mark.turn % 180 == 0 ? mark.rect.width : mark.rect.height
+        // The words of a scan are part of its picture, so new ones go on top and must look like them.
+        let row = document!.index(for: page)
+        if let source = reader.source, let own = reader.plan.sourcePage(row, in: source) {
+            do { _ = try own.replacing(text, in: bounds, with: "") }
+            catch where error.localizedDescription == TextProblem.hidden {
+                if let look = own.scannedLook(text, at: bounds, serif: mark.font.contains("Times")), mark.turn == 0, let font = NSFont(name: look.font, size: look.size) {
+                    (mark.font, mark.size) = (look.font, look.size)
+                    width = look.ink.width + Markup.textInset * 2
+                    let top = look.base + NSLayoutManager().defaultBaselineOffset(for: font) + Markup.textInset, height = mark.textSize(width: 100_000).height
+                    mark.rect = CGRect(x: look.ink.minX - Markup.textInset, y: top - height, width: width, height: height)
+                    mark.trimTop = max(0, top - look.ink.maxY - 1) / look.size
+                    mark.trimBottom = max(0, look.ink.minY - 1 - mark.rect.minY) / look.size
+                }
+            } catch {}
+        }
         begin(Session(mark: mark, row: document!.index(for: page), covered: text, line: bounds, plain: mark, minimumWidth: width))
     }
 
@@ -712,7 +732,7 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
         text.finish = { [weak self] in self?.finishEditing() }
         text.textContainer?.lineFragmentPadding = 0
         text.isVerticallyResizable = false
-        text.drawsBackground = value.mark.fill != nil
+        text.drawsBackground = value.mark.fill != nil && value.mark.trimTop + value.mark.trimBottom == 0
         text.backgroundColor = value.mark.fill ?? .clear
         text.string = value.mark.text
         text.setAccessibilityLabel("Text on page")
@@ -873,6 +893,19 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
                                                    color: value.mark.color == plain.color ? nil : value.mark.color) : nil
             if let problem = reader.replaceText(old, in: line, with: blank ? "" : text.string, style: style, row: value.row) {
                 // Keep the typing as a cover, and say so, rather than lose it.
+                if value.mark.trimTop + value.mark.trimBottom > 0, value.mark.size == plain.size {
+                    // Words added to a full line make it a little smaller before they pass the margin.
+                    let room = plain.rect.width, needs = value.mark.textSize(width: 100_000).width
+                    if needs > room {
+                        value.mark.size = plain.size * max(0.88, room / needs)
+                        let offsets = [plain, value.mark].map { NSLayoutManager().defaultBaselineOffset(for: $0.attributes()[.font] as! NSFont) }
+                        let top = plain.rect.maxY - offsets[0] + offsets[1], size = value.mark.textSize(width: 100_000)
+                        // The fill still has to hide the old, larger words.
+                        value.mark.trimTop = max(0, plain.trimTop * plain.size - offsets[0] + offsets[1]) / value.mark.size
+                        value.mark.trimBottom = max(0, plain.rect.minY + plain.trimBottom * plain.size - top + size.height) / value.mark.size
+                        value.mark.rect = CGRect(x: plain.rect.minX, y: top - size.height, width: max(room, size.width), height: size.height)
+                    }
+                }
                 reader.insert(value.mark, row: value.row)
                 reader.coverReasons[value.mark.id] = problem.localizedDescription
                 reader.refresh()
@@ -896,6 +929,19 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
             Reader.palette[1].setFill()
             NSBezierPath(roundedRect: CGRect(x: place.x, y: place.y, width: size.width + 12, height: size.height + 6), xRadius: 5, yRadius: 5).fill()
             words.draw(at: CGPoint(x: place.x + 6, y: place.y + 3))
+        }
+        if let lifted, let context = NSGraphicsContext.current?.cgContext {
+            let origin = convert(CGPoint.zero, from: lifted.page), x = convert(CGPoint(x: 1, y: 0), from: lifted.page), y = convert(CGPoint(x: 0, y: 1), from: lifted.page)
+            context.saveGState()
+            context.concatenate(CGAffineTransform(a: x.x - origin.x, b: x.y - origin.y, c: y.x - origin.x, d: y.y - origin.y, tx: origin.x, ty: origin.y))
+            if lifted.mark.kind == .note {
+                // Note icons stay upright on turned pages.
+                context.translateBy(x: lifted.mark.rect.midX, y: lifted.mark.rect.midY)
+                context.rotate(by: CGFloat(lifted.page.rotation) * .pi / 180)
+                context.translateBy(x: -lifted.mark.rect.midX, y: -lifted.mark.rect.midY)
+            }
+            lifted.mark.annotation().draw(with: .cropBox, in: context)
+            context.restoreGState()
         }
         if let (page, mark) = stampPreview {
             if let picture = mark.picture, let context = NSGraphicsContext.current?.cgContext {
@@ -935,6 +981,10 @@ final class DocumentView: PDFView, NSTextViewDelegate, NSPopoverDelegate {
             ring.stroke()
         }
         if let field, popover == nil {
+            if let mark = session?.mark, let fill = mark.fill, mark.trimTop + mark.trimBottom > 0, !field.drawsBackground {
+                fill.setFill()
+                mark.fillArea(field.frame, scale: scaleFactor).fill()
+            }
             NSBezierPath(rect: field.frame.insetBy(dx: -1.5, dy: -1.5)).stroke()
         }
         if let frame = pickedFrame {

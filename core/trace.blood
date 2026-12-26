@@ -588,6 +588,83 @@ pub fn page_skew(pixels: [u8], width: u64, height: u64, point: f64) -> f64 {
     skew(Sheet { ink: ink_of(pixels, width, height, point), width, height, point })
 }
 
+@repr(C) @derive(Copy)
+pub struct Inked { left: f64, top: f64, right: f64, bottom: f64, base: f64, amount: f64 }
+
+// The ink of the line of text across the middle of a picture, without the lines above and below. `base` is where most letters
+// stand, and `amount` counts only the ink up to `tall` above it, where a neighbor cannot reach. It is 0 if there is no line.
+@export("weaver_line")
+pub fn line_ink(pixels: [u8], width: u64, height: u64, point: f64, tall: f64, mut found: Inked) {
+    found = Inked { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, base: 0.0, amount: 0.0 }
+    if width < 8 || height < 8 || pixels.len() != width * height || !(point > 0.5 && point < 20.0) { return }
+    let crooked = ink_of(pixels, width, height, point)
+    // Level a tilted line first. Its rows of ink are fullest and emptiest when it is straight, up to two degrees either way.
+    let half = width.to_f64() / 2.0
+    let reach = std.num.max((half * 0.035).to_i64(), 1)
+    let across: Vec<f64> = []
+    let down: Vec<i64> = []
+    for y in 0..height { for x in 0..width { if crooked[y * width + x] == 1 {
+        across.push((x.to_f64() - half) / half)
+        down.push(y.to_i64())
+    } } }
+    let tilt: i64 = 0
+    let sharpest: u64 = 0
+    for step in 0..=(reach * 2) {
+        // Try the smallest tilts first, so a level line stays level.
+        let turn = if step % 2 == 0 { step / 2 } else { -(step / 2) - 1 }
+        let sums = Vec.filled(height, 0u64)
+        for i in 0..down.len() {
+            let y = down[i] + std.f64.round(across[i] * turn.to_f64()).to_i64()
+            if y >= 0 && y < height.to_i64() { sums[y.to_u64()] += 1 }
+        }
+        let score: u64 = 0
+        for sum in sums { score += sum * sum }
+        if score > sharpest {
+            sharpest = score
+            tilt = turn
+        }
+    }
+    let ink = Vec.filled(width * height, 0u8)
+    let rows = Vec.filled(height, 0u64)
+    for y in 0..height { for x in 0..width {
+        let from = y.to_i64() - std.f64.round((x.to_f64() - half) / half * tilt.to_f64()).to_i64()
+        if from < 0 || from >= height.to_i64() || crooked[from.to_u64() * width + x] == 0 { continue }
+        ink[y * width + x] = 1
+        rows[y] += 1
+    } }
+    let fullest = height / 2
+    for y in (height / 4)..(height * 3 / 4) { if rows[y] > rows[fullest] { fullest = y } }
+    if rows[fullest] == 0 { return }
+    // Specks and the tip of a tail from the line above are not enough to go on.
+    let least = std.num.max(rows[fullest] / 300, 1)
+    let top = fullest
+    while top > 0 && rows[top - 1] > least { top -= 1 }
+    let bottom = fullest + 1
+    while bottom < height && rows[bottom] > least { bottom += 1 }
+    let base = fullest + 1
+    let steepest: u64 = 0
+    for y in std.num.max(height / 3, 1)..(height - 1) {
+        let drop = if rows[y - 1] > rows[y + 1] { rows[y - 1] - rows[y + 1] } else { 0 }
+        if y > top && y <= bottom && drop > steepest {
+            steepest = drop
+            base = y
+        }
+    }
+    let left = width
+    let right: u64 = 0
+    let amount: u64 = 0
+    for x in 0..width {
+        let column: u64 = 0
+        for y in top..bottom { column += ink[y * width + x].to_u64() }
+        for y in top..base { if (base - y).to_f64() <= tall { amount += ink[y * width + x].to_u64() } }
+        if column * 12 < bottom - top { continue }
+        left = std.num.min(left, x)
+        right = x + 1
+    }
+    if left >= right { return }
+    found = Inked { left: left.to_f64(), top: top.to_f64(), right: right.to_f64(), bottom: bottom.to_f64(), base: base.to_f64(), amount: amount.to_f64() }
+}
+
 // The parts of a page that is level. The answer holds six counts of 8 bytes each, then numbers of 8 bytes: level lines
 // and upright ones with their place and both ends, checkboxes as left, top, right, bottom and whether they are ticked, and
 // pictures and solid bars as left, top, right and bottom. Then come five numbers for every word: the left, top, right and bottom
@@ -730,6 +807,31 @@ test "a tilted page is measured" {
         assert (found.abs() - tilt.abs() * 57.2958).abs() < 0.15
         assert tilt == 0.0 || (found > 0.0) == (tilt > 0.0)
     }
+}
+
+test "a line of text is measured without its neighbors" {
+    let width: u64 = 400
+    let height: u64 = 80
+    let pixels = Vec.filled(width * height, 245u8)
+    for i in 0..30 {
+        paint(mut pixels, width, 50 + i * 10, 0, 55 + i * 10, 16, 40)
+        paint(mut pixels, width, 50 + i * 10, 28, 55 + i * 10, 52, 40)
+        paint(mut pixels, width, 50 + i * 10, 62, 55 + i * 10, 80, 40)
+    }
+    paint(mut pixels, width, 5, 40, 6, 41, 40)
+    let line = Inked { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, base: 0.0, amount: 0.0 }
+    line_ink(pixels, width, height, 4.0, 12.0, mut line)
+    assert line.left == 50.0 && line.top == 28.0 && line.right == 345.0 && line.bottom == 52.0
+    assert (line.base - 52.0).abs() < 2.0 && line.amount >= 1500.0 && line.amount <= 1801.0
+    // The same line, falling eight pixels from one end to the other.
+    let tilted = Vec.filled(width * height, 245u8)
+    for i in 0..30 { paint(mut tilted, width, 50 + i * 10, 24 + i * 8 / 30, 55 + i * 10, 48 + i * 8 / 30, 40) }
+    line_ink(tilted, width, height, 4.0, 12.0, mut line)
+    assert line.bottom - line.top < 28.0 && (line.base - 52.0).abs() < 3.0
+    line_ink(pixels, width, height + 1, 4.0, 12.0, mut line)
+    assert line.amount == 0.0
+    line_ink(Vec.filled(width * height, 245u8), width, height, 4.0, 12.0, mut line)
+    assert line.amount == 0.0
 }
 
 test "noise and wrong sizes do not stop the reading of a scan" {

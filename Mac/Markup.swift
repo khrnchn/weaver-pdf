@@ -22,6 +22,8 @@ struct Markup: Equatable {
     var text = ""
     var font = "Helvetica"
     var fill: NSColor?             // Set when a text box covers existing text.
+    var trimTop: CGFloat = 0       // How much of the frame the fill leaves out, for each point of `size`. Lines of a scan
+    var trimBottom: CGFloat = 0    // stand closer than frames do, and a full fill would cut into the next one.
     var turn = 0                   // Page rotation when the text was added.
     var cells = 0                  // Character boxes the text is spread across, or 0.
     var lines = [CGRect]()         // One per highlighted, underlined or struck line.
@@ -46,6 +48,10 @@ struct Markup: Equatable {
 
     func attributes(scale: CGFloat = 1) -> [NSAttributedString.Key: Any] {
         [.font: NSFont(name: font, size: size * scale) ?? .systemFont(ofSize: size * scale), .foregroundColor: color]
+    }
+
+    func fillArea(_ frame: CGRect, scale: CGFloat = 1) -> CGRect {
+        CGRect(x: frame.minX, y: frame.minY + trimBottom * size * scale, width: frame.width, height: max(0, frame.height - (trimTop + trimBottom) * size * scale))
     }
 
     func textSize(width: CGFloat) -> CGSize {
@@ -133,7 +139,7 @@ final class MarkAnnotation: PDFAnnotation {
         }
         if let fill = mark.kind == .redact ? .black : mark.fill {
             context.setFillColor(fill.cgColor)
-            context.fill(bounds)
+            context.fill(mark.fillArea(bounds))
         }
         context.translateBy(x: bounds.midX, y: bounds.midY)
         context.rotate(by: CGFloat(mark.turn) * .pi / 180)

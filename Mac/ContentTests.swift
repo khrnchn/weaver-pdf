@@ -127,6 +127,8 @@ func contentTests() throws {
 
     let hidden = reopen(plainPDF("BT 3 Tr /F1 12 Tf 72 700 Td (Scanned words) Tj ET"))
     check((try? hidden.replacing(hidden.line("Scanned"), with: "New words")) == nil, "edited the invisible text of a scan")
+    let under = reopen(plainPDF("BT /F1 12 Tf 72 700 Td (Scanned words) Tj ET q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \u{7f} EI Q"))
+    check((try? under.replacing(under.line("Scanned"), with: "New words")) == nil, "edited text hidden under a picture")
     let tagged = reopen(plainPDF("/Span <</ActualText (Secret)>> BDC BT /F1 12 Tf 72 700 Td (Shown) Tj ET EMC"))
     let spoken = try tagged.replacing(tagged.line("Shown"), with: "Other").dataRepresentation()!
     check(reopen(spoken).string!.contains("Other") && spoken.range(of: Data("Secret".utf8)) == nil, "alternate text outlived its line")
@@ -205,6 +207,47 @@ extension Reader {
         check(kept.formWidgets.map(\.widgetStringValue) == ["Ipoh"], "a text edit lost the field value")
         check(kept.annotations.contains { $0.url?.host == "example.com" } && kept.annotations.contains { $0.type == "Square" },
               "a text edit left \(kept.annotations.compactMap(\.type))")
+        selectTool()
+        while !history.isEmpty { undo() }
+
+        // A scan as macOS saves it: a picture, and see-through words whose size and weight are wrong.
+        let lines = [("Prices for the goods on page seven", "Helvetica", 500.0), ("Example Street, Block 19, Sample Garden", "Helvetica-Bold", 488.0), ("for a term of one year from January", "Helvetica", 476.0)]
+        func write(_ context: CGContext, _ text: String, _ font: String, _ size: CGFloat, _ y: CGFloat) {
+            context.textPosition = CGPoint(x: 100, y: y)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: NSFont(name: font, size: size)!])), context)
+        }
+        let photo = CGContext(data: nil, width: 1836, height: 2376, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        photo.setFillColor(gray: 1, alpha: 1)
+        photo.fill(CGRect(x: 0, y: 0, width: 1836, height: 2376))
+        photo.scaleBy(x: 3, y: 3)
+        for line in lines { write(photo, line.0, line.1, 10, line.2) }
+        let file = NSMutableData()
+        var paper = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let sheet = CGContext(consumer: CGDataConsumer(data: file)!, mediaBox: &paper, nil)!
+        sheet.beginPDFPage(nil)
+        sheet.draw(photo.makeImage()!, in: paper)
+        sheet.setAlpha(0)
+        for line in lines { write(sheet, line.0, "Helvetica", 11, line.2) }
+        sheet.endPDFPage()
+        sheet.closePDF()
+        load(PDFDocument(data: file as Data)!, URL(fileURLWithPath: "Scan.pdf"))
+        fit()
+        settle()
+        let before = PDFDocument(data: file as Data)!
+        editTool()
+        press(CGPoint(x: 150, y: 491))
+        check(view.field?.string == lines[1].0, "a scan opened \(view.field?.string ?? "nothing")")
+        view.field!.insertText(lines[1].0.replacingOccurrences(of: "19", with: "21"), replacementRange: view.field!.selectedRange())
+        view.finishEditing()
+        let cover = plan.marks[0]!.last!
+        check(cover.font == "Helvetica-Bold" && abs(cover.size - 10) <= 0.5, "new words on a scan are \(cover.font) \(cover.size)")
+        let after = PDFDocument(data: try! PDFOutput(view.document!).data)!
+        let changed = before.page(at: 0)!.changedRows(from: after.page(at: 0)!)!
+        check(changed.lowerBound > 485 && changed.upperBound < 497, "a line of a scan changed the page at \(changed)")
+        press(CGPoint(x: 150, y: 479))
+        view.field!.insertText(lines[2].0 + " until the end", replacementRange: view.field!.selectedRange())
+        view.finishEditing()
+        check(plan.marks[0]!.last!.font == "Helvetica" && plan.marks[0]!.last!.text.hasSuffix("until the end"), "regular words became \(plan.marks[0]!.last!)")
         selectTool()
         while !history.isEmpty { undo() }
         window.isDocumentEdited = false

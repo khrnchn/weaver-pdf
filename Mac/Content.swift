@@ -1,6 +1,7 @@
 import PDFKit
 
 struct TextProblem: LocalizedError {
+    static let hidden = "This is the hidden text layer of a scan."      // The same words as in core/text.blood.
     let errorDescription: String?
     init(_ reason: String) { errorDescription = reason }
 }
@@ -101,6 +102,22 @@ extension PDFPage {
               new.visibleScalars.isEmpty || String(String.UnicodeScalarView(after.visibleScalars))
                 .contains(String(String.UnicodeScalarView(new.visibleScalars))) else {
             throw TextProblem("The edited page did not read back correctly.")
+        }
+        // Some scans hide their words under the picture, where a change would never show.
+        if old.visibleScalars != new.visibleScalars, let first = PDFDocument(data: normal), let last = PDFDocument(data: edited),
+           let was = first.page(at: 0), let now = last.page(at: 0) {
+            let shots = [was, now].map { page in
+                page.rotation = 0
+                let image = CGContext(data: nil, width: Int(crop.width * 2), height: Int(bounds.height * 2) + 8, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
+                image?.setFillColor(gray: 1, alpha: 1)
+                image?.fill(CGRect(x: 0, y: 0, width: crop.width * 2, height: bounds.height * 2 + 8))
+                image?.scaleBy(x: 2, y: 2)
+                image?.translateBy(x: 0, y: crop.minY - bounds.minY + 2)
+                if let image { page.draw(with: .cropBox, to: image) }
+                return image?.makeImage()?.dataProvider?.data as Data?
+            }
+            if shots[0] == shots[1] { throw TextProblem(TextProblem.hidden) }
         }
         return result
     }

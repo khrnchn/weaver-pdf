@@ -314,4 +314,49 @@ extension PDFPage {
         page.closePDF()
         return output as Data
     }
+
+    // The font, size and baseline that make new words look like the line a scan shows at `area`. `serif` asks for Times.
+    func scannedLook(_ text: String, at area: CGRect, serif: Bool) -> (font: String, size: CGFloat, ink: CGRect, base: CGFloat)? {
+        guard rotation % 360 == 0, let page = copy() as? PDFPage else { return nil }
+        page.displaysAnnotations = false
+        let crop = bounds(for: .cropBox), place = area.insetBy(dx: -3, dy: -area.height * 0.3), point = 4.0
+        let wide = Int(place.width * point), high = Int(place.height * point)
+        guard wide > 0, high > 0, wide * high < 40_000_000 else { return nil }
+        func measure(_ tall: Double, _ draw: (CGContext) -> Void) -> core_trace_Inked? {
+            guard let gray = CGContext(data: nil, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: wide, space: CGColorSpaceCreateDeviceGray(),
+                                       bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+            gray.setFillColor(gray: 1, alpha: 1)
+            gray.fill(CGRect(x: 0, y: 0, width: wide, height: high))
+            gray.scaleBy(x: point, y: point)
+            draw(gray)
+            var found = core_trace_Inked()
+            weaver_line(gray.data!.assumingMemoryBound(to: UInt8.self), wide * high, UInt64(wide), UInt64(high), point, tall * point, &found)
+            return blood_last_trap_code() == 0 && found.amount > 0 ? found : nil
+        }
+        func scan(_ context: CGContext) {
+            context.translateBy(x: crop.minX - place.minX, y: crop.minY - place.minY)
+            page.draw(with: .cropBox, to: context)
+        }
+        guard let whole = measure(1, scan) else { return nil }
+        let ink = CGRect(x: place.minX + whole.left / point, y: place.maxY - whole.bottom / point, width: (whole.right - whole.left) / point, height: (whole.bottom - whole.top) / point)
+        func fit(_ name: String) -> (line: CTLine, natural: CGRect, size: CGFloat, tall: CGFloat)? {
+            let font = NSFont(name: name, size: 100)!, line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+            let natural = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            guard natural.width > 0, natural.height > 0 else { return nil }
+            // Specks make a line look taller, and one spread to the margin looks wider.
+            let size = min(ink.height / natural.height, ink.width / natural.width)
+            return (line, natural, size, font.xHeight * size)
+        }
+        let names = serif ? ["Times-Roman", "Times-Bold"] : ["Helvetica", "Helvetica-Bold"]
+        guard let plain = fit(names[0]), let bold = fit(names[1]) else { return nil }
+        let up = place.height * 0.35
+        guard let seen = measure(plain.tall, scan), let drawn = measure(plain.tall, { context in
+            context.scaleBy(x: plain.size, y: plain.size)
+            context.textPosition = CGPoint(x: 3 / plain.size - plain.natural.minX, y: up / plain.size)
+            CTLineDraw(plain.line, context)
+        }) else { return nil }
+        let heavy = seen.amount > drawn.amount * 1.13, size = ((heavy ? bold : plain).size * 200).rounded() / 2
+        guard (4...72).contains(size) else { return nil }
+        return (names[heavy ? 1 : 0], size, ink, place.minY + up + (drawn.base - seen.base) / point)
+    }
 }

@@ -405,6 +405,7 @@ struct State {
     leading: f64 = 0.0
     ink: u32 = 0, pen: u32 = 0                          // Colors for filling and for lines.
     clear: bool = false
+    unseen: bool = false                // Fully transparent. macOS saves the hidden words of a scan this way.
     clip: core.Cell = EVERYWHERE        // What is painted shows only in here.
     odd_clip: bool = false              // And only in part of it, since the area is not a plain box.
     inverse: bool = false, inverse_pen: bool = false    // One number that counts ink, not light.
@@ -733,7 +734,10 @@ fn read_content(mut file: core.pdf.File, mut scan: Scan, content: core.pdf.Span,
             "gs" => if operands.len() > 0 && operands[0] is .Name(name) {
                 let look = file.resolve(file.get(file.resolve(file.get(resources, "ExtGState")), file.view(name)))
                 let blend = file.get(look, "BM")
-                if file.get(look, "ca") is .Number(value) { state.clear = value < 0.95 }
+                if file.get(look, "ca") is .Number(value) {
+                    state.clear = value < 0.95
+                    state.unseen = value <= 0.0
+                }
                 if !(blend is .None) { state.clear = !file.is_name(blend, "Normal") }
             },
             "Tc" => state.spacing = last,
@@ -845,7 +849,7 @@ fn read_content(mut file: core.pdf.File, mut scan: Scan, content: core.pdf.Span,
                     start, end: lexer.at, font: state.font, size: state.size, spacing: state.spacing,
                     word_spacing: state.word_spacing, stretch: state.stretch,
                     matrix: placed, scale: std.f64.hypot(placed.a, placed.b), length: x, space: state.space, fill: state.fill,
-                    hidden: state.mode >= 3.0, bold: state.mode == 2.0, ink: state.ink, nested: depth > 0,
+                    hidden: state.mode >= 3.0 || state.unseen, bold: state.mode == 2.0, ink: state.ink, nested: depth > 0,
                     alternate: inside > 0, blank, glyphs: first, count: scan.glyphs.len() - first,
                 })
                 pen = Matrix { x, ..IDENTITY }.then(pen)
@@ -1346,7 +1350,7 @@ priv fn page_with(content: str, able: str, map: str) -> Vec<u8> fails { core.pdf
         for c in able.chars() { if c.to_u64() == code { drawn = true } }
         widths.push(if drawn { "500 " } else { "0 " })
     }
-    let heads = ["<</Type/Catalog>>", "<</Type/Page/Contents 3 0 R/Resources<</Font<</F1 4 0 R>>/Properties<</P1 6 0 R>>>>>>", "<<>>",
+    let heads = ["<</Type/Catalog>>", "<</Type/Page/Contents 3 0 R/Resources<</Font<</F1 4 0 R>>/Properties<</P1 6 0 R>>/ExtGState<</G1<</ca 0>>>>>>>>", "<<>>",
         "<</Type/Font/Subtype/TrueType/BaseFont/ABCDEF+Some-Bold/FirstChar 32/Widths[$widths]/Encoding/WinAnsiEncoding/FontDescriptor<</Flags 34>>/ToUnicode 5 0 R>>",
         "<<>>", "<</Lang(en)>>"]
     for i in 0..heads.len() {
@@ -1437,6 +1441,8 @@ test "lines that cannot be edited say why" {
     for _ in 0..200 { long.push("a") }
     assert changed(page, "pay", long, PLAIN) == "The new text runs off the page."
     assert changed(page_with("BT 3 Tr ET $text", LETTERS, "")?, "pay", "day", PLAIN) == "This is the hidden text layer of a scan."
+    assert changed(page_with("q /G1 gs $text Q", LETTERS, "")?, "pay", "day", PLAIN) == "This is the hidden text layer of a scan."
+    assert changed(page_with("q /G1 gs Q $text", LETTERS, "")?, "pay", "day", PLAIN) == "50:day;"
     assert changed(page_with("/Span <</ActualText (x)>> BDC $text EMC", LETTERS, "")?, "pay", "day", PLAIN) == "This text carries a separate copy for accessibility."
     // A copy that only says "blank" hides nothing, and new letters are not left inside it.
     let spaced = page_with("BT /F1 10 Tf 1 0 0 1 50 700 Tm (pay) Tj /Span <</ActualText <FEFF0020>>> BDC 1 0 0 1 65 700 Tm ( ) Tj EMC 1 0 0 1 70 700 Tm (now) Tj ET", LETTERS, "")?
